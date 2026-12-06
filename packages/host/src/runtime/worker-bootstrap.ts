@@ -17,6 +17,7 @@ globalThis.console = new Console({ stdout: process.stderr, stderr: process.stder
 let scope: { workspaceId: string; instance: Init } | undefined;
 let extension: Extension;
 let lifecycle: 'STARTING' | 'READY' | 'ACTIVE' | 'DRAINING' = 'STARTING';
+let initialization: Promise<void> | undefined;
 let extensionRun: Promise<void> | undefined;
 let pulse: NodeJS.Timeout | undefined;
 
@@ -43,7 +44,7 @@ const call: HostTransport = <Method extends HostMethod>(method: Method, request:
     const timeout = setTimeout(() => finish(reject, new ProtocolError('COMMIT_UNKNOWN', 'Host response deadline exceeded')), duration);
     signal?.addEventListener('abort', abort, { once: true });
     pending.set(messageId, { resolve: value => finish(resolve, value), reject: error => finish(reject, error) });
-    try { send('command', method, request, messageId, Date.now() + duration); }
+    try { send(method === 'context.read' || method === 'connection.list' ? 'query' : 'command', method, request, messageId, Date.now() + duration); }
     catch (error) { finish(reject, error); }
   }) as Promise<HostCalls[Method]['response']>;
 };
@@ -57,13 +58,18 @@ function exit(code: number): void {
 async function control(envelope: Envelope): Promise<void> {
   const value = envelope.payload as { action: string };
   if (!scope) {
+    if (value.action === 'drain') return exit(0);
     if (value.action !== 'initialize') throw new Error('Missing host startup');
     const instance = value as Init;
     scope = { workspaceId: envelope.workspaceId, instance };
-    const module: { default: Extension } = await import(pathToFileURL(instance.entry).href);
-    extension = module.default;
-    if (!extension || typeof extension.start !== 'function') throw new Error('Invalid extension entry');
-    await extension.prepare?.(controller.signal);
+    initialization = (async () => {
+      const module: { default: Extension } = await import(pathToFileURL(instance.entry).href);
+      extension = module.default;
+      if (!extension || typeof extension.start !== 'function') throw new Error('Invalid extension entry');
+      if (!controller.signal.aborted) await extension.prepare?.(controller.signal);
+    })();
+    await initialization;
+    if (controller.signal.aborted) return;
     lifecycle = 'READY';
     send('control', 'ready', { protocol: protocolMajor, sdkVersion, provides: extension.provides });
     return;
@@ -77,9 +83,10 @@ async function control(envelope: Envelope): Promise<void> {
     extensionRun = Promise.resolve(extension.start(context)).catch(() => {
       if (!controller.signal.aborted) exit(1);
     });
-  } else if (value.action === 'drain') {
+  } else if (value.action === 'drain' && lifecycle !== 'DRAINING') {
     lifecycle = 'DRAINING';
     controller.abort();
+    await initialization?.catch(() => {});
     await extension?.stop?.();
     await extensionRun;
     send('control', 'drained', {});
@@ -90,7 +97,9 @@ async function control(envelope: Envelope): Promise<void> {
 const reader = new FrameReader(frame => {
   if (!validateEnvelope(frame) || frame.sender !== 'host' || frame.capability !== hostCapability ||
     frame.contractMajor !== 1 || scope && frame.workspaceId !== scope.workspaceId) return exit(1);
-  if (frame.kind === 'control') void control(frame).catch(() => exit(1));
+  if (frame.kind === 'control') void control(frame).catch(() => {
+    if (lifecycle !== 'DRAINING' || frame.schema === 'drain') exit(1);
+  });
   if ((frame.kind === 'ack' || frame.kind === 'reply') && frame.correlationId) {
     const call = pending.get(frame.correlationId);
     if (call) {

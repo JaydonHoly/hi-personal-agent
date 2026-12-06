@@ -9,6 +9,10 @@ export class Access {
   constructor(private readonly db: Store) {}
 
   grant(connectorId: string, resource: string | null, action: string): string | undefined {
+    return this.grantFor(connectorId, resource, action)?.id;
+  }
+
+  private grantFor(connectorId: string, resource: string | null, action: string): Grant | undefined {
     for (const row of this.db.all<Grant>(`SELECT * FROM grants WHERE workspace_id=:ws AND connector_id=?
       AND resource_scope IN ('*', ?) AND revoked_at IS NULL AND expires_at>? ORDER BY expires_at, id`, connectorId, resource, Date.now())) {
       if (!parse<string[]>(row.actions).includes(action)) continue;
@@ -18,8 +22,12 @@ export class Access {
           WHERE workspace_id=:ws AND grant_id=?`, row.id));
         if (used >= maxDispatches) continue;
       }
-      return row.id;
+      return row;
     }
+  }
+
+  uiMountExpiresAt(connectorId: string, objectId: string, extensionId: string): number | undefined {
+    return this.grantFor(connectorId, objectId, `ui.mount:${extensionId}`)?.expires_at;
   }
 
   put(id: string | undefined, expectedVersion: string | undefined, request: GrantRequest) {

@@ -40,7 +40,15 @@ flowchart LR
 
 ## SDK 职责、公开能力与兜底
 
-产品目标包括五个 SDK。`extension-sdk` 定义宿主扩展入口。已实现的 `agent-sdk` 与 `gateway-sdk` 可独立安装。`agent-sdk` 提供 `./session`、`./agent` 和 `./model`。Agent 适配位于 `packages/builtin/extensions/agent-adapter`。`execution-sdk`、`client-sdk` 和 MCP 连接器的目标职责见下表。
+产品目标包括五个 SDK。`extension-sdk` 定义宿主扩展入口。已实现的 `agent-sdk`、`execution-sdk` 和 `gateway-sdk` 可独立安装。`agent-sdk` 提供 `./session`、`./agent` 和 `./model`。Agent 适配位于 `packages/builtin/extensions/agent-adapter`。`client-sdk` 和 MCP 连接器的目标职责见下表。
+
+### Extension SDK
+
+`@personal-agent/extension-sdk` 1.1 依赖协议包 1.1，并通过 `context.execution` 引用 `@personal-agent/execution-sdk` 的工作器类型。独立工程通过本地归档安装时需要这三个包。宿主继续接受 SDK 1.0 的清单范围。使用新端口的适配器声明 `sdkRange: "^1.1.0"`。扩展从 SDK 导入 `defineExtension`、`createHostClient`、端口类型和 Manifest 校验。类型化传输可由调用方注入。进程扩展由宿主注入 IPC，按 `prepare`、`start` 和 `stop` 接入生命周期。使用 `personal-agent-extension init` 创建包骨架，使用 `personal-agent-extension validate` 校验清单和声明的包内文件。宿主安装时再检查批准摘要，并在使用时核对权限和状态。 [Extension SDK 使用示例](../../packages/extension-sdk/README.md)
+
+`host.context.read({attemptId, leaseToken, extensionId?, skill?})` 使用当前回复或计划领取。可选的 `extensionId` 选择启用插件的贡献。响应提供 Skill 目录、授权且连接正常的工具、激活的同范围历史绑定，以及按请求版本加载的一个 Skill 正文。受管本地适配器还可取得该 Skill 的安装目录，用于解析随附资源的相对路径。所选 Skill 超过当前响应容量时，宿主仍返回其余上下文。宿主从尝试取得作用域。回复只读取截止输入及其之前的材料，按输入受理序号判断纳入范围。
+
+`host.connections.list({after?})` 查询当前实例获分配的 MCP 连接，返回 `items` 和可选的 `nextAfter`。每项包含连接 ID、版本、能力契约、设置和可选凭据引用。`host.connections.report` 使用当前配置版本。连接健康时可同时提供实际发现的工具动作、简介及 JSON Schema 2020-12 输入描述。无效 Schema 或超出单项容量的描述会返回 `BAD_REQUEST`。当前上下文的工具目录因数量或字节限制省略条目时，响应带 `toolsTruncated: true`。宿主分别核对发现授权和具体动作的派发授权。
 
 `personal-ui` 用 `client-sdk` 连接宿主并组装产品视图。外部应用可嵌入同一交互能力并提供自己的渲染、导航和传输。`channel-gateway` 用 `gateway-sdk` 接入具体平台。外部应用可用同一个库连接自己的消息入口、身份映射和投递实现。产品布局、渠道凭据、工作区状态和权限决策继续由实际调用方管理。
 
@@ -99,4 +107,4 @@ sequenceDiagram
 | 已结束的作业 | 以作业终态更新对应步骤及任务版本。按允许的资源链接或产物入口访问结果。远程返回的本机路径保留为外部引用，无法读取时标明待取回。 |
 | 缺提交、恢复或取消能力 | 只使用实际公开并获授权的能力。无提交入口时保持查询或等待接入。无取消或恢复入口时显示作业实际状态及可用操作。 |
 
-IAP 工业适配开发可以使用已有的 `ind-bridge` Skill。需要交付一个独立工业工作流时，插件可组合 IAP MCP 连接、对应流程 Skill、任务允许读取的模型版本和评审资料。仅使用 IAP 工具时直接登记 MCP 连接即可。IAP 的求解器和作业后端可独立于 Personal Agent 运行。
+IAP 工业适配开发可以选装 IAP-SDK 发布的 `ind-bridge`。用独立声明式包登记上游发布版本和包内 `SKILL.md`，再由宿主按批准的本地摘要安装。工作流清单用 `{id: "ind-bridge", version}` 指定所需版本。IAP MCP 连接、原生应用和持久作业后端使用各自的注册与启动流程，可以独立于 Skill 和 Personal Agent 运行。 [选装清单](../../packages/builtin/skills/ind-bridge/README.md)

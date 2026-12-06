@@ -59,6 +59,9 @@ test('the host Agent keeps Bash effects on their original operation across resta
       connectorId: config.modelConnectorId, extensionId: 'personal-agent.agent' } };
   } });
   assert.equal((await f.command('connector.put', { kind: 'model', settings: {}, credentialRef })).status, 200);
+  const reserved = await f.command('connector.put', { kind: 'mcp', settings: { capability: 'fixture.write', major: 1 } },
+    { targetId: connectorId, expectedVersion: '0' });
+  assert.equal(reserved.data.error.code, 'FORBIDDEN');
   const grant = await f.command('grant.put', { connectorId, resourceScope: '*', actions: ['bash.run'],
     limits: { maxDispatches: 6 }, expiresAt: new Date(Date.now() + 600_000).toISOString() });
   assert.equal(grant.status, 200, JSON.stringify(grant.data));
@@ -330,4 +333,25 @@ test('the host Agent keeps Bash effects on their original operation across resta
   assert.equal((await receipt(unfinished.operationId, unfinished.dispatchGeneration, 'late-partial', 'FAILED',
     'PARTIAL')).data.status, 'RECONCILE');
   assert.equal((await failing.task()).status, 'FAILED');
+
+  const mcp = await f.command('connector.put', { kind: 'mcp', settings: { capability: 'fixture.write', major: 1 } });
+  assert.equal(mcp.status, 200);
+  const journalPath = join(f.journalDirectory, 'events.jsonl');
+  let beforeConflict;
+  await f.restart(async () => {
+    const store = new Store(f.journalDirectory, f.config.workspaceId, f.config.ownerId);
+    try {
+      store.transaction(() => store.run(`UPDATE operations SET status='RESOLVED', effect='PARTIAL' WHERE workspace_id=:ws AND id=?`,
+        unfinished.operationId));
+    } finally {
+      store.close();
+    }
+    beforeConflict = await readFile(journalPath);
+    f.config.agent.bash.connectorId = mcp.data.targetId;
+  }, { expectedAuthority: 'UNAVAILABLE' });
+  assert.equal((await f.runtime('/health')).data.reason, 'CONNECTOR_CONFLICT');
+  assert.deepEqual(await readFile(journalPath), beforeConflict);
+  await f.restart(() => { f.config.agent.bash.connectorId = connectorId; });
+  const saved = (await f.api('/capabilities')).data.mcpConnections.find(item => item.connectorId === mcp.data.targetId);
+  assert.equal(saved.version, mcp.data.version);
 });

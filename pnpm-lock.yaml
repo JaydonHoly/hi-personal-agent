@@ -83,6 +83,12 @@ importers:
       koffi:
         specifier: 2.14.1
         version: 2.14.1
+
+  packages/protocol:
+    dependencies:
+      ajv:
+        specifier: 8.17.1
+        version: 8.17.1
       semver:
         specifier: 7.7.2
         version: 7.7.2
@@ -90,12 +96,6 @@ importers:
       '@types/semver':
         specifier: 7.7.1
         version: 7.7.1
-
-  packages/protocol:
-    dependencies:
-      ajv:
-        specifier: 8.17.1
-        version: 8.17.1
 
 packages:
 

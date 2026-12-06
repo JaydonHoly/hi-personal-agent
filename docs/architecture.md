@@ -47,11 +47,14 @@ flowchart LR
     H --> E["extension-sdk · 宿主端口与生命周期入口"]
     E --> P
     H --> X["execution-sdk · 持久执行端口与逻辑"]
-    E -.->|类型声明| X
+    E -.->|执行端口类型| X
     H -->|内置适配与装配| B["builtin · 内置 Skill 与扩展"]
     B -->|扩展产物| CG["channel-gateway · 产品渠道适配扩展"]
+    B -->|创建与校验工具| E
     B -->|本机工具和 MCP 适配| E
     B -->|Agent 适配| A["agent-sdk · 单回合与模型能力"]
+    H -->|工作区按摘要选装| O["外部扩展与固定版本 Skill"]
+    O -->|进程扩展使用宿主端口| E
     CG --> E
     CG --> G["gateway-sdk · 渠道受理和投递"]
 ```
@@ -73,11 +76,11 @@ flowchart LR
 
 ### 内置资源与扩展
 
-`builtin/skills/extension-creator` 提供创建、校验和交付扩展的流程。`builtin/skills/ind-bridge` 装配 IAP-SDK 发布的固定版本。宿主登记 Skill 的身份和版本，在当前任务需要时提供给 Agent 的上下文端口。
+`builtin/skills/extension-creator` 使用 Extension SDK 的模板和校验。`builtin/skills/ind-bridge` 提供 IAP-SDK 独立发布资源的选装清单。工作区按摘要批准并安装完整的上游归档。宿主用相同的 Skill 目录登记身份和版本，按有效的回合或计划领取提供选中的内容。
 
 `builtin/extensions/agent-adapter` 将已领取的对话回合交给 `agent-sdk`，通过宿主端口将输出归入原回合。当前适配由宿主在进程内加载，模型配置、凭据解析和工作领取校验由宿主提供。独立 SDK 唯一内置工具是 Bash。配对工作器收到执行域的一次性许可后运行脚本。`local-tools` 和 `mcp-connector` 是工具执行和 MCP 接入的目标位置。
 
-插件可选地声明工具、上下文和 UI 贡献。宿主登记贡献和版本。工具交给对应执行器，相关上下文交给 Agent 装配，UI 贡献由宿主按对象和授权选择，再由 `personal-ui` 在开放位置按需挂载。适配器或界面贡献不可用时，宿主撤下受影响的路由，保留原业务记录和通用详情。
+插件可选地引用已登记的 MCP 连接、Skill 和上下文来源，也可提供版本固定的 Skill 或登记 UI 挂载位置。宿主从启用的 Manifest 构造贡献目录。工具继续走执行域的领取、派发和回执。上下文根据工作领取确定作用域。UI 描述绑定对象版本、启用代次和授权到期时间，前端在开放位置隔离挂载。适配器或贡献失效时，宿主撤下受影响的入口，原业务记录与通用详情继续可用。
 
 ### 宿主内的业务所有者
 
@@ -120,7 +123,7 @@ flowchart LR
 | --- | --- |
 | `shell` | 负责三栏、焦点、草稿与阅读位置、发送和返回。用同一组通用视图显示事件、任务、进度、执行详情和产物。 |
 | `state` | 使用 `client-sdk` 连接宿主的 [HTTP API 和 SSE](specs/API.md)，提交命令、读取快照、合并变更。按对象、版本与焦点序号应用回复和状态，保留本地待发输入。 |
-| `contributions` | 按宿主授权挂载预览、专用详情或操作。插件卸载、对象切换或授权变化时关闭原挂载。 |
+| `contributions` | 消费宿主的 UI 挂载描述。绑定当前对象版本和焦点，隔离挂载产物预览或任务详情。权限变化、授权到期、插件停用或对象切换时关闭原挂载并重新校验。 |
 
 前端立即回显输入，以持久接收回执显示是否已发送。任务状态、权限判定和外部结果以宿主提交的状态为准。切换视图保留原草稿、回复及后台执行。SSE 断线后按工作区游标接续。对象快照只覆盖自身状态。
 
@@ -146,6 +149,10 @@ flowchart LR
 flowchart TD
     UI["personal-ui"] --> CLIENT["client-sdk"]
     CLIENT -->|公开 HTTP API| IN["host · 命令与事实入口"]
+    CLIENT -->|位置、对象与版本| CATALOG["host · 启用清单、当前授权和贡献目录"]
+    CATALOG -->|受权挂载描述| UI
+    CATALOG -->|贡献缺失、过期或文件不可用| FALLBACK["通用对象详情与历史"]
+    INSTALL["已审批摘要与 Manifest"] -->|验证包、启用并核对依赖| CATALOG
     PLATFORM["外部渠道"] --> GATEWAY["channel-gateway · gateway-sdk"]
     GATEWAY -->|extension-sdk 与内部协议| IN
     IN --> CHECK{"身份、结构和操作身份可校验？"}
@@ -157,8 +164,12 @@ flowchart TD
     TX --> READY["host · 调度到期工作"]
     READY --> EXEC["execution-sdk · 执行计划与领取端口"]
     EXEC --> GRANT{"版本、领取、能力、授权和预算满足？"}
+    CATALOG -->|活动连接、当前健康| GRANT
     GRANT -->|等待或拒绝| TX
     GRANT -->|对话回合| AGENT["builtin/agent-adapter · agent-sdk"]
+    GRANT -->|受管回复或计划| WORKER["受管 Agent 扩展 · extension-sdk"]
+    WORKER -->|按有效领取查询| CATALOG
+    CATALOG -->|当前范围的历史、所选 Skill 和授权工具| WORKER
     AGENT <-->|注入的模型端口| MODEL["模型服务"]
     AGENT -->|回合片段、终态或 Bash 意图| IN
     GRANT -->|目标已有未核对操作| REVIEW

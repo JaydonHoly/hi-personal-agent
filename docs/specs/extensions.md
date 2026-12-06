@@ -48,20 +48,30 @@ Manifest 的 `id` 采用 `publisher.name`，`version` 采用语义化版本。�
 }
 ```
 
-`runtime` 为 `transactional`、`process`、`device`、`browser` 或 `declarative`。`requires` 可声明 `optional: true`。入口仅能指向安装包内文件。声明式插件按需声明 `contributes` 中的 `mcpConnections`、`skills`、`contextBindings` 等贡献。每个贡献字段都是可选的，省略时宿主跳过该类装配。宿主按已声明的依赖校验版本、作用域及实际授权。
+`runtime` 为 `transactional`、`process`、`device`、`browser` 或 `declarative`。本地宿主启动有配额的 `process` 和纯资源的 `declarative`，其余运行位置需要对应启动器。`requires` 可声明 `optional: true`。进程入口与资源路径指向安装包内文件。可选的 `description` 为 200 字符以内的单行简介，供扩展管理查询。包内 `README.md` 说明安装、权限和使用。
+
+`contributes` 的各字段独立可选。旧清单继续使用原字段和运行时。`declarative` 启用时校验已批准摘要、必需依赖和资源声明，并通过现有注册表启用贡献。它没有后端入口或工作路由。
+
+| 字段 | 装配规则 |
+| --- | --- |
+| `mcpConnections` | 引用工作区已登记的连接 ID。宿主用能力标识和主版本选择提供方。连接健康且当前范围有 `tool.discover` 授权时，宿主提供适配器实际发现的工具动作和输入 Schema。具体动作继续走执行授权和持久回执。 |
+| `skills` | 字符串引用已有 Skill。对象 `{id, version}` 引用固定版本。带包内 `entry` 的对象登记该版本的 `SKILL.md`。宿主只读取被选中的内容。来源缺失、有重名冲突或包失效时，受影响的 Skill 暂不可用。 |
+| `contextBindings` | 引用宿主登记的上下文来源。`scope.history` 使用会话所有者提供的当前范围时间轴，按有效回合或计划领取访问。`REPLY` 沿用绑定的输入截止序号。未登记的引用不参与装配。 |
+| `ui` | 条目为 `{id, slot, grantConnectorId}`。支持 `task.detail` 和 `artifact.preview`，同一清单的条目 ID 唯一。扩展请求 `ui.mount`，并提供 `entrypoints.browser` 的包内 HTML。宿主验证对象版本、启用代次和 `ui.mount:<extensionId>` 对象授权。前端使用宿主给出的隔离挂载描述。 |
 
 下面的贡献片段组合已有 MCP 连接和 Skill。
 
 ```json
 {
   "contributes": {
-    "mcpConnections": ["iap-engineering"],
-    "skills": ["ind-bridge"]
+    "mcpConnections": ["7ca88cb3-df4f-40ab-9f55-9383a1539865"],
+    "skills": [{ "id": "ind-bridge", "version": "0.3.1" }],
+    "contextBindings": ["scope.history"]
   }
 }
 ```
 
-安装阶段核验发布者、摘要和运行环境。宿主根据工作区的提供方绑定解析必需依赖，按无环的依赖顺序启动。缺少可选能力时报告该能力不可用。启动握手确认 `protocol`、`sdkRange`、能力主版本和 Schema；成功后才登记路由。公开 Schema 使用 JSON Schema 2020-12，TypeScript 类型由该 Schema 生成。契约主版本内保持已有字段与语义。 [JSON Schema 2020-12](https://json-schema.org/draft/2020-12)
+安装使用工作区管理员批准的本地包摘要。宿主验证协议、SDK 版本范围和资源路径。进程完成 `prepare` 后，握手确认协议版本和 `provides` 中的能力主版本及 Schema。依赖满足后宿主激活路由，再调用 `start`。缺少可选能力时，`unavailableOptional` 列出启动时的缺项。公开 Schema 使用 JSON Schema 2020-12，TypeScript 类型由 Schema 生成。契约主版本内保持已有字段与语义。 [JSON Schema 2020-12](https://json-schema.org/draft/2020-12)
 
 ## 时间上的生命周期
 
@@ -71,7 +81,7 @@ Manifest 的 `id` 采用 `publisher.name`，`version` 采用语义化版本。�
 | --- | --- | --- | --- |
 | `STAGED` | `install` | `DISABLED` | 安装验证通过，记录摘要、契约及权限请求。 |
 | `DISABLED` | `enable` | `STARTING` | 无必需依赖冲突，启动预检和握手。 |
-| `STARTING` | `ready` | `ACTIVE` | 版本、能力、授权和健康均通过。事务扩展需达到可运行的迁移版本。 |
+| `STARTING` | `ready` | `ACTIVE` | 版本、能力与运行边界通过。进程握手和心跳说明宿主通信可用。声明式资源在确认已批准的包后启用。 |
 | `STARTING` | `blocked` | `BLOCKED` | 显示缺依赖、权限、设备、迁移或失败原因。 |
 | `STARTING` | `disable` | `DRAINING` | 中止未完成的启动，回收已分配的资源。 |
 | `ACTIVE` | `disable-or-upgrade` | `DRAINING` | 撤下新调用的活动路由，处理已经接受的请求。 |
@@ -84,11 +94,15 @@ Manifest 的 `id` 采用 `publisher.name`，`version` 采用语义化版本。�
 
 启用态和进程健康分别记录。单个实例按 `STARTING → READY → DRAINING → STOPPED` 收口，遇到崩溃或失联时进入 `LOST`。空闲计算实例可结束，已启用的能力按需重新拉起。模型前缀准备、工具环境和文件索引可在有预算时预热。订阅的定时器、待发计划和回执唤醒保存在宿主。外部作业等待时释放领取和本地工作器资源。
 
+领取还需当前路由和代次、工作状态、租约容量及适用的连接健康。MCP 适配器通过 `host.connections.list` 读取分配给自身的连接，再用 `host.connections.report` 报告当前配置版本的 `READY` 或 `UNAVAILABLE`。宿主将报告绑定到活动提供方实例并在 5 秒后过期。连接状态在领取和首次派发前核对。连接不可用时，宿主释放受影响的未派发领取，恢复该次尝试预算并保留已准备的操作。此前已派发的结果沿用原操作、派发代次和回执键。停接中的有效核对仍可提交原操作证据。丢失许可的回复后使用原命令查询或进入核对。
+
 升级先停止向原版本派新任务。等原实例收口，或保存检查点和在途操作。事务扩展暂停受影响的写入口，迁移通过后再激活。工作实例升级时，只有能力版本和外部身份能被核对，新的实现才接手状态查询和后续步骤。否则保留等待原因。重新安装和激活动作保留扩展身份、任务版本与外部操作标识。缩回版本前校验数据结构可读和在途操作可接续。必需依赖下线只阻塞依赖该能力的请求。可选依赖下线时保留其他贡献。
 
 ### 异常和隔离
 
 本地进程使用显式入口启动和独立控制通道。宿主先发送停接与退出信号，等到期限后按实例句柄回收。退出时持久记录活跃领取和操作身份。输出流设置上界并持续排空。大产物只传文件引用。子进程退出或 IPC 断开会释放该进程资源，外部作业仍按原操作核对。 [Node.js 子进程](https://nodejs.org/download/release/v22.16.0/docs/api/child_process.html)
+
+停接开始后，宿主阻止新领取与派发，并停止交付在途请求的领取或派发许可。如果操作已经持久登记但扩展未取得许可回复，按原命令与操作身份核对。现有回执和有效的核对报告继续处理。
 
 工作区、扩展、实例、设备和任务步骤各有明确的资源作用域。凭据和产物引用受工作区、实际能力和任务权限控制。磁盘、内存、并发、外部配额和进程数超过预算时，由宿主暂停新领取并返回真实原因。撤销授权或禁用扩展后，派发入口核对活动代次和权限。此前已派发的操作按证据更新状态。
 
@@ -107,7 +121,8 @@ Manifest 的 `id` 采用 `publisher.name`，`version` 采用语义化版本。�
 
 | 控制面入口 | 合同 |
 | --- | --- |
-| `GET /health`、`GET /extensions`、`GET /execution-status` | 返回健康、隔离原因、实例、挂起的操作和授权范围内的已确认状态。权威库不可读时返回实际可用范围。 |
+| `GET /health`、`GET /extensions?q=...`、`GET /execution-status` | 返回健康、隔离原因、实例、挂起的操作和授权范围内的已确认状态。扩展查询可按 ID 或清单简介筛选。权威库不可读时返回实际可用范围。 |
+| `GET /extensions/{extensionId}/readme` | 对已安装扩展返回 `{extensionId, packageVersion, markdown}`。正文从对应批准摘要的包内读取。旧包省略 README 时返回 `404`。 |
 | `POST /extensions/{extensionId}/commands` | `{ commandId, expectedVersion, action, packageDigest? }`。动作包括 `INSTALL`、`ENABLE`、`DISABLE`、`UPGRADE`、`RETRY`、`UNINSTALL`。安装和升级指定已校验的本地包摘要。 |
 | `POST /dispatch-control` | `{ commandId, mode }`，`mode` 为 `PAUSE` 或 `RESUME`。暂停后阻止新的外部派发，保留只读核对、回执接收和管理。恢复前重查当前依赖、权限和可恢复性。 |
 

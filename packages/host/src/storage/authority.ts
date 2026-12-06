@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import type { ExecutionPage, OperationState, StepState, Wait } from '@personal-agent/execution-sdk';
-import type { AdvanceCheckpoint, CredentialRequest, DeliveryClaim, DeliveryReport, HostCalls, HostMethod, LeaseRef,
-  OperationDispatch, DispatchResult, PlanResult, PrepareOperation, ReplyResult, ResolverResult, VerifiedInput, WorkReport } from '@personal-agent/protocol';
+import type { AdvanceCheckpoint, ConnectionHealth, ConnectionQuery, ContextRequest, CredentialRequest, DeliveryClaim, DeliveryReport,
+  HostCalls, HostMethod, LeaseRef, OperationDispatch, DispatchResult, PlanResult, PrepareOperation, ReplyResult, ResolverResult, UiTarget,
+  VerifiedInput, WorkReport, WorkSpec } from '@personal-agent/protocol';
 import type { ToolCall } from '@personal-agent/builtin/agent-adapter';
 import { Access } from '../domains/access/index.js';
 import { Artifacts, type ArtifactActor, type UploadRequest } from '../domains/artifacts/index.js';
@@ -11,12 +12,13 @@ import { WorkQueue, type Route } from '../domains/execution/queue.js';
 import { Sessions, type CrossInputLink } from '../domains/sessions/index.js';
 import { Tasks } from '../domains/tasks/index.js';
 import { Devices } from '../runtime/devices.js';
-import type { BusinessCommand, BusinessInput, ExtensionPackage, HostConfig, WorkerIdentity } from '../runtime/model.js';
-import { agentProvider, bashAction, bashCapability } from '../runtime/model.js';
+import { Contributions } from '../runtime/contributions.js';
+import { agentProvider, bashAction, bashCapability, requiresReadyInstance, type BusinessCommand, type BusinessInput, type ExtensionPackage, type HostConfig,
+  type WorkerIdentity } from '../runtime/model.js';
 import type { CredentialBinding } from '../runtime/private-config.js';
 import { Registry, type ExtensionCommand } from '../runtime/registry.js';
 import { commandArgs, outcomeContracts, validateIngress } from '../transport/contracts.js';
-import { guard, iso, json, must, parse, Store } from './store.js';
+import { digest, guard, iso, json, must, parse, Store } from './store.js';
 
 export type AuthorityConfig = Pick<HostConfig, 'workspaceId' | 'ownerId' | 'channels' | 'providers' | 'limits' | 'modelConnectorId' | 'agent'> & { directory: string };
 export type Collection = 'events' | 'tasks' | 'chats';
@@ -34,6 +36,7 @@ export class Authority {
   private readonly events: Events;
   private readonly tasks: Tasks;
   private readonly registry: Registry;
+  private readonly contributions: Contributions;
 
   constructor(private readonly config: AuthorityConfig) {
     this.db = new Store(config.directory, config.workspaceId, config.ownerId);
@@ -49,6 +52,7 @@ export class Authority {
     this.events = new Events(this.db, this.sessions);
     this.tasks = new Tasks(this.db, this.queue, this.sessions, work => this.ops.cancelTurnTool(work));
     this.registry = new Registry(this.db, config);
+    this.contributions = new Contributions(this.db, this.registry);
     this.queue.onLoss = (work, canResume, now) => this.ops.loss(work, canResume, now);
     this.queue.onState = (work, state) => {
       if (work.kind === 'REPLY') {
@@ -61,6 +65,11 @@ export class Authority {
       else this.tasks.onWork(work, state);
     };
     try {
+      const reservedConnectors = Object.keys(config.channels ?? {});
+      if (config.agent?.bash) reservedConnectors.push(config.agent.bash.connectorId);
+      guard(!this.db.get(`SELECT 1 FROM connectors WHERE workspace_id=:ws AND kind='mcp'
+        AND id IN (SELECT value FROM json_each(?)) LIMIT 1`, json(reservedConnectors)),
+      'CONNECTOR_CONFLICT', 'A channel or Bash connector ID is already registered for MCP');
       while (this.db.transaction(() => this.ops.recoverPartial(16, runId => this.tasks.recoverTurnTool(runId))) === 16) {}
       this.db.transaction(() => {
         const oldWorkers = new Set(this.registry.bootRecovery());
@@ -79,12 +88,32 @@ export class Authority {
   header() { return this.db.header(); }
   health() { return { authority: 'READY', streamEpoch: this.db.header().epoch, dispatchPaused: Boolean(this.db.header().paused) }; }
   executionStatus() { return this.ops.status(); }
-  extensions() { return { items: this.registry.list(), instances: this.registry.instances() }; }
-  installations() { return this.registry.list(); }
+  extensions(query?: string) {
+    const items = this.registry.list();
+    const instances = this.registry.instances();
+    if (!query) return { items, instances };
+    const term = query.toLowerCase();
+    const matched = items.filter(item => item.id.includes(term) || item.manifest.description?.toLowerCase().includes(term));
+    const ids = new Set(matched.map(item => item.id));
+    return { items: matched, instances: instances.filter(item => ids.has(item.extensionId)) };
+  }
+  installations() { return { items: this.registry.list(), activeCapabilities: this.registry.activeCapabilities() }; }
+  extensionInfo(id: string) {
+    const item = this.registry.get(id);
+    guard(item && item.state !== 'REMOVED', 'NOT_FOUND', 'Extension is not installed');
+    return { digest: item.digest, packageVersion: item.manifest.version };
+  }
   extensionCommand(id: string, request: ExtensionCommand, pkg?: ExtensionPackage) {
     return this.db.transaction(() => this.registry.command(this.config.ownerId, id, request, pkg));
   }
   start(id: string, digest: string) { return this.db.transaction(() => this.registry.start(id, digest)); }
+  activateDeclarative(id: string, digest: string) {
+    this.db.transaction(() => {
+      guard(this.registry.get(id)?.manifest.runtime === 'declarative', 'STATE_CONFLICT', 'Extension runtime has changed');
+      const { instanceId } = this.registry.start(id, digest);
+      this.registry.ready(id, instanceId);
+    });
+  }
   ready(id: string, instanceId: string) {
     this.db.transaction(() => {
       for (const binding of this.registry.ready(id, instanceId)) this.queue.rebindUnsentDelivery(binding);
@@ -103,6 +132,9 @@ export class Authority {
   }
   tick(): void {
     this.db.transaction(() => {
+      for (const { connectorId, instanceId } of this.contributions.expire(Date.now())) {
+        this.queue.releaseUnsent(connectorId, instanceId);
+      }
       this.queue.tick();
       this.sessions.resolveKnown(16);
       this.ops.recoverUnattached(16);
@@ -221,15 +253,29 @@ export class Authority {
     guard(!credentialRef || binding && binding.workspaceId === this.config.workspaceId &&
       (!command.targetId || command.targetId === binding.connectorId), 'FORBIDDEN', 'Credential reference is outside the connector scope');
     const id = command.targetId ?? binding?.connectorId ?? randomUUID();
-    const old = this.db.get<{ version: number; credential_ref: string | null }>(
-      'SELECT version, credential_ref FROM connectors WHERE workspace_id=:ws AND id=?', id);
+    if (kind === 'mcp') {
+      guard(!this.ops.isBashConnector(id), 'FORBIDDEN', 'Bash connector is reserved for turn tools');
+      guard(!this.config.channels?.[id] && typeof settings.capability === 'string' &&
+        /^[a-z][a-z0-9_.-]{0,99}$/.test(settings.capability) && !settings.capability.startsWith('gateway.') &&
+        typeof settings.major === 'number' && Number.isSafeInteger(settings.major) && settings.major >= 1,
+      'BAD_REQUEST', 'MCP connectors require a tool capability and contract major');
+    }
+    const old = this.db.get<{ version: number; credential_ref: string | null; kind: string; settings: string }>(
+      'SELECT version, credential_ref, kind, settings FROM connectors WHERE workspace_id=:ws AND id=?', id);
     if (command.targetId || old) {
       guard(old && command.expectedVersion === String(old.version), 'STATE_CONFLICT', 'Connector version has changed', old && String(old.version));
+    }
+    if (old?.kind === 'mcp') {
+      guard(kind === 'mcp' && digest(settings) === digest(parse(old.settings)) &&
+        (credentialRef === undefined || credentialRef === old.credential_ref), 'STATE_CONFLICT',
+      'Register another MCP connection to change its capability, service settings or credential binding.', String(old.version));
     }
     const next = (old?.version ?? 0) + 1;
     this.db.run(`INSERT INTO connectors VALUES(:ws, ?, ?, ?, ?, ?) ON CONFLICT(workspace_id,id) DO UPDATE SET
       kind=excluded.kind, settings=excluded.settings, credential_ref=excluded.credential_ref, version=excluded.version`,
     id, kind, json(settings), credentialRef ?? old?.credential_ref ?? null, next);
+    const previousWorker = this.contributions.clearHealth(id);
+    if (previousWorker) this.queue.releaseUnsent(id, previousWorker);
     return { targetId: id, version: String(next),
       changeSeq: this.db.change('access.changed', id, { kind: 'connector', credentialState: credentialRef ?? old?.credential_ref ? 'CONFIGURED' : 'ABSENT' },
         undefined, String(next)) };
@@ -244,8 +290,11 @@ export class Authority {
       request.connectorId);
     guard(registered?.credential_ref === request.credentialRef, 'FORBIDDEN', 'Credential reference has not been registered with this connector');
     if (!request.attempt) {
-      guard(this.config.channels?.[request.connectorId]?.extensionId === extension.id && extension.manifest.permissions.includes('gateway.intake'),
-        'FORBIDDEN', 'Credential access needs active work or channel intake permission');
+      const channelIntake = this.config.channels?.[request.connectorId]?.extensionId === extension.id &&
+        extension.manifest.permissions.includes('gateway.intake');
+      const mcpConnection = extension.manifest.permissions.includes('connector.connect') &&
+        this.contributions.boundTo(worker.id).some(item => item.connectorId === request.connectorId);
+      guard(channelIntake || mcpConnection, 'FORBIDDEN', 'Credential access needs active work or an assigned connection');
       return;
     }
     const { work } = this.queue.effective(worker, { ...request.attempt, commandId: request.attempt.attemptId });
@@ -308,8 +357,6 @@ export class Authority {
       let connectors = Object.keys(this.config.channels ?? {});
       let toolConnectors: string[] = [];
       let actor = worker.id;
-      const requireReady = ['work.claim', 'work.prepareOperation', 'work.authorizeDispatch', 'gateway.admit',
-        'gateway.authorizeDispatch', 'gateway.advanceCheckpoint', 'gateway.checkpoint'].includes(method);
       if (worker.kind === 'agent') {
         guard(this.config.agent && worker.id === agentProvider &&
           ['work.claim', 'work.renew', 'work.report', 'turn.chunk'].includes(method), 'FORBIDDEN', 'Invalid Agent port');
@@ -324,7 +371,7 @@ export class Authority {
           }
         }
       } else if (worker.kind === 'instance') {
-        const extension = this.registry.effective(worker, requireReady);
+        const extension = this.registry.effective(worker, requiresReadyInstance(method));
         const permission = ({
           'credential.read': 'credential.use',
           'gateway.admit': 'gateway.intake', 'gateway.checkpoint': 'gateway.intake', 'gateway.advanceCheckpoint': 'gateway.intake',
@@ -332,8 +379,18 @@ export class Authority {
           'work.claim': 'work.claim', 'work.renew': 'work.claim', 'work.report': 'work.report',
           'work.prepareOperation': 'tool.invoke.authorized', 'work.authorizeDispatch': 'tool.invoke.authorized',
           'work.receipt': 'operation.report', 'turn.chunk': 'work.report',
+          'context.read': 'context.read', 'connection.list': 'connector.connect', 'connection.report': 'connector.connect',
         } satisfies Record<HostMethod, string>)[method];
         guard(extension.manifest.permissions.includes(permission), 'FORBIDDEN', 'Host port is outside the extension permission set');
+        if (method === 'context.read') return this.readContext(worker, input as ContextRequest);
+        if (method === 'connection.list') return this.contributions.assigned(worker.id, (input as ConnectionQuery).after);
+        if (method === 'connection.report') {
+          const report = input as ConnectionHealth;
+          const { expiresAt, expiredInstanceId } = this.contributions.report(worker.id, report);
+          const released = expiredInstanceId ?? (report.status === 'UNAVAILABLE' ? worker.id : undefined);
+          if (released) this.queue.releaseUnsent(report.connectorId, released);
+          return { expiresAt };
+        }
         connectors = connectors.filter(connector => this.config.channels?.[connector].extensionId === extension.id);
         actor = extension.id;
         maxConcurrent = extension.manifest.limits.maxConcurrent;
@@ -343,7 +400,8 @@ export class Authority {
           WHERE workspace_id=:ws AND instance_id=? AND active=1`, worker.id));
       } else {
         const capabilities = this.devices.capabilities(worker.id);
-        guard(!method.startsWith('gateway.'), 'FORBIDDEN', 'Gateway ports require an active extension instance');
+        guard(!method.startsWith('gateway.') && !method.startsWith('connection.') && method !== 'context.read',
+          'FORBIDDEN', 'Host port requires an active extension instance');
         connectors = connectors.filter(connector => capabilities.some(route => route.capability === `connector.${connector}`));
         if (capabilities.some(route => route.capability === bashCapability && route.major === 1)) {
           toolConnectors = capabilities
@@ -409,22 +467,31 @@ export class Authority {
         const request = input as DeliveryReport;
         return this.db.command(worker.id, request.commandId, [method, input], () => this.ops.deliveryReceipt(worker, request, connectors));
       }
-      case 'work.claim': return this.queue.claim(worker, (input as { commandId: string }).commandId, routes,
-        operationConnectors, toolConnectors, maxConcurrent);
+      case 'work.claim': {
+        const mcp = worker.kind === 'instance' ? this.contributions.boundTo(worker.id).filter(item => item.healthy) : [];
+        return this.queue.claim(worker, (input as { commandId: string }).commandId, routes,
+          route => [...operationConnectors, ...mcp.filter(item => item.capability === route.capability && item.major === route.major)
+            .map(item => item.connectorId)], toolConnectors, maxConcurrent);
+      }
       case 'work.renew': return this.queue.renew(worker, input as LeaseRef);
       case 'work.report': return this.report(worker, input as WorkReport);
       case 'work.prepareOperation': {
         const request = input as PrepareOperation;
-        guard(operationConnectors.includes(request.connectorId), 'FORBIDDEN', 'Connector is outside the worker scope');
         guard(request.expectedResourceVersion === undefined, 'UNSUPPORTED_CAPABILITY', 'Connector has no resource version contract');
-        return this.ops.prepare(worker, request);
+        return this.ops.prepare(worker, request, work => operationConnectors.includes(request.connectorId) ||
+          worker.kind === 'instance' && this.contributions.boundTo(worker.id).some(item =>
+            item.connectorId === request.connectorId && item.capability === work.capability && item.major === work.contract_major));
       }
-      case 'work.authorizeDispatch': return this.ops.dispatch(worker, input as DeliveryClaim, false);
+      case 'work.authorizeDispatch': return this.ops.dispatch(worker, input as DeliveryClaim, false, work =>
+        !work.connector_id || operationConnectors.includes(work.connector_id) || worker.kind === 'instance' &&
+        this.contributions.boundTo(worker.id).some(item => item.connectorId === work.connector_id &&
+          item.capability === work.capability && item.major === work.contract_major && item.healthy));
       case 'work.receipt': {
         const request = input as HostCalls['work.receipt']['request'];
-        guard(operationConnectors.includes(request.connectorId), 'FORBIDDEN', 'Connector is outside the worker scope');
         return this.db.command(worker.id, request.commandId, [method, input], () =>
-          this.ops.workReceipt(worker, request, toolConnectors.includes(request.connectorId)));
+          this.ops.workReceipt(worker, request, {
+            connector: operationConnectors.includes(request.connectorId), bash: toolConnectors.includes(request.connectorId),
+          }));
       }
       case 'turn.chunk': {
         const request = input as HostCalls['turn.chunk']['request'];
@@ -435,6 +502,46 @@ export class Authority {
         });
       }
     }
+  }
+
+  private readContext(worker: WorkerIdentity, request: ContextRequest) {
+    const { work, attempt } = this.queue.effective(worker, { ...request, commandId: request.attemptId });
+    guard(work.scope_id && attempt.purpose === 'EXECUTE' && (work.kind === 'REPLY' || work.kind === 'PLAN'),
+      'FORBIDDEN', 'Context requires an effective reply or plan attempt');
+    const active = this.registry.active();
+    const requested = request.extensionId ? active.filter(item => item.id === request.extensionId) : active;
+    const refs = requested.flatMap(item => item.manifest.contributes?.skills ?? []);
+    const sources = this.contributions.skills(active).filter(item => !request.extensionId || refs.some(ref =>
+      typeof ref === 'string' ? ref === item.id : ref.id === item.id && ref.version === item.version));
+    const skills = sources.slice(0, 16).map(({ file: _file, digest: _digest, ...info }) => info);
+    const selected = request.skill;
+    const selection = selected && sources.find(item => item.id === selected.id && item.version === selected.version);
+    const tools = this.contributions.tools(requested, connectorId => Boolean(this.access.grant(connectorId, work.scope_id, 'tool.discover')));
+    const context = { scopeId: work.scope_id, skills, ...tools };
+    if (!requested.some(item => item.manifest.contributes?.contextBindings?.includes('scope.history'))) return { context, selection };
+    const spec = parse<WorkSpec>(work.spec);
+    const throughInputSeq = spec.kind === 'REPLY' ? spec.throughInputSeq : undefined;
+    const throughSeq = throughInputSeq ?? this.db.header().seq;
+    const { timeline } = this.sessions.snapshot(work.scope_id, maxListKey.seq, 4, throughInputSeq);
+    const items = timeline.map(({ seq, kind, recordId, summary }) => ({ seq, kind, recordId, summary: summary?.slice(0, 500) ?? null }));
+    return { context: { ...context, memory: { throughSeq, items } }, selection };
+  }
+
+  contextForWorker(worker: WorkerIdentity, request: ContextRequest, deadlineAt: number) {
+    return this.hostCall(worker, 'context.read', request, deadlineAt) as ReturnType<Authority['readContext']>;
+  }
+
+  uiContributions(target: UiTarget, key?: { extensionId: string; contributionId: string; generation: string }) {
+    if (target.slot === 'artifact.preview') {
+      const version = this.artifactVersion(this.config.ownerId, target.version);
+      guard(version.artifactId === target.objectId, 'NOT_FOUND', 'Artifact version belongs to a different object');
+    } else {
+      const task = this.tasks.get(target.objectId);
+      guard(String(task.version) === target.version, 'STATE_CONFLICT', 'Task version has changed', String(task.version));
+    }
+    const entries = this.contributions.ui(target, (id, extensionId) => this.access.uiMountExpiresAt(id, target.objectId, extensionId));
+    return key ? entries.filter(entry => entry.extensionId === key.extensionId && entry.contributionId === key.contributionId &&
+      entry.generation === key.generation) : entries;
   }
 
   private report(worker: WorkerIdentity, report: WorkReport) {
@@ -499,11 +606,11 @@ export class Authority {
   }
 
   capabilities() {
-    return { workerProtocol: [1], executionSdk: [1], connectorKinds: ['gateway'], activeConnectors: this.db.all<{ connectorId: string }>(
+    return { workerProtocol: [1], executionSdk: [1], connectorKinds: ['gateway', 'mcp'], activeConnectors: this.db.all<{ connectorId: string }>(
       `SELECT substr(capability, length('gateway.delivery.')+1) AS connectorId FROM capability_bindings
         WHERE workspace_id=:ws AND capability LIKE 'gateway.delivery.%' AND active=1`).map(row => row.connectorId),
     configuredConnectors: this.db.all(`SELECT id, kind, credential_ref AS credentialRef, CAST(version AS TEXT) AS version
-      FROM connectors WHERE workspace_id=:ws ORDER BY id LIMIT 100`) };
+      FROM connectors WHERE workspace_id=:ws ORDER BY id LIMIT 100`), mcpConnections: this.contributions.connectionStatus() };
   }
 
   collection(collection: Collection, key: ListKey, limit: number, filter?: string, search?: string) {

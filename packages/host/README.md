@@ -16,13 +16,15 @@
 
 管理入口位于 `/runtime/v1/workspaces/{workspaceId}`。查看 `health` 后，按扩展当前版本发送 `INSTALL` 和 `ENABLE`。首次安装使用 `expectedVersion: "0"`。每个工作空间的权威线程独占 `workspaces/<workspaceId>/events.jsonl`，同步完整提交后确认请求。状态可以由日志重建。宿主在正常退出时写 `snapshot.json`，查询使用进程内的关系索引。产物保存在同一空间的 `artifacts/`。
 
+使用 `GET /extensions?q=...` 按清单简介或 ID 检索。工作区从已启用的扩展装配工具、Skill、上下文和 UI 描述。内置 `extension-creator` 可直接用于创建与校验。需要 `ind-bridge` 时，按 IAP-SDK 发布版本准备独立声明式包，以批准摘要安装并启用，再由工作流声明固定版本。安装示例见 [Extension SDK](../../packages/extension-sdk/README.md)。
+
 工作台继续使用对象所属工作空间的 URL。新任务使用发送时所选的工作空间。`/api/v1/inputs` 和 `/api/v1/commands` 默认使用个人空间。跨空间目标冲突时保留输入，并通过 `NEEDS_TARGET` 和 `targetIssue` 提示处理。已配置渠道的输入、游标和投递沿原连接归属。
 
 Windows 进程扩展在加载包代码前加入 Job Object，限制 CPU、提交内存和进程数。宿主同时限制日志、IPC、工作并发和重启次数。配置文件只登记管理员审核过且保持不可变的包。Job Object 约束资源。运行不受信任的包还需要平台安全隔离，本机启动器只接受已审核包。无法建立作业边界时扩展停在 `BLOCKED`。工作器设备可经独立配对凭据领取已登记能力。
 
 渠道扩展使用 `gateway.intake`、`gateway.dispatch`、`operation.report` 和 `work.claim`。每个连接使用单独的扩展 ID。站立授权的 `resourceScope` 使用 SDK 的 `replyResourceScope` 生成精确目标，或显式选择 `*`。外部发送动作是 `channel.send`。缺少站立授权时可对单次固定操作审批。控制面显示 `approvalId` 和 `paramsDigest`。签名接入按连接配置独立密钥，对 UTF-8 连接 UUID、换行符及请求原始字节依次计算 HMAC-SHA256，在 `X-Personal-Agent-Signature` 传入 `sha256=<hex>`。
 
-管理端可通过 `PUT /config/credentials/{credentialRef}` 写入 `{ connectorId, extensionId, apiKey }`，通过 `GET /config/credentials` 查看绑定及状态。路径相对于工作空间管理入口。业务命令 `connector.put` 传入 `credentialRef`。通过握手的适配器用 `credential.use` 权限和有效工作领取获取密钥。每次调用重新检查连接和授权。渠道也可在所属连接的接收实例中获取凭据。
+管理端可通过 `PUT /config/credentials/{credentialRef}` 写入 `{ connectorId, extensionId, apiKey }`，通过 `GET /config/credentials` 查看绑定及状态。路径相对于工作空间管理入口。业务命令 `connector.put` 传入 `credentialRef`。通过握手的适配器用 `credential.use` 权限和有效工作领取获取密钥。每次调用重新检查连接和授权。渠道接收实例和具有 `connector.connect` 的活动 MCP 适配器可在建立所属连接时获取该连接的凭据。
 
 从较早备份恢复时，停止原宿主并恢复同一快照的日志与产物。启动前执行 `pnpm start prepare-restored-db .data [workspaceId]`。该命令发布新变更流代次、冻结派发并保留待核对的原操作。已知旧请求可读原回执。备份中缺失的旧请求需按原身份核对。核查备份之后的平台记录再恢复派发。
 

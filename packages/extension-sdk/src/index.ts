@@ -3,11 +3,13 @@ import type { WorkerExecution } from '@personal-agent/execution-sdk';
 import { ProtocolError } from '@personal-agent/protocol';
 import type { Capability, DispatchResult, HostCalls, HostMethod, IntakeResult, WorkSpec } from '@personal-agent/protocol';
 
-export { replyResourceScope } from '@personal-agent/protocol';
+export { checkExtensionManifest, ProtocolError, replyResourceScope, validateManifest } from '@personal-agent/protocol';
 export type {
-  AdvanceCheckpoint, Checkpoint, CheckpointKey, CredentialRequest, DeliveryClaim, DeliveryEvidence, DeliveryPermit,
-  DeliveryReport, DispatchResult, ExternalReceipt, IntakeResult, LeaseRef, Manifest, Ref, ReplyRoute,
-  ReplyResult, ResolverResult, VerifiedInput, WorkClaim, WorkReport, WorkSpec,
+  AdvanceCheckpoint, AssignedConnection, Capability, Checkpoint, CheckpointKey, ConnectionHealth, ConnectionQuery, ContextRequest, ContributionContext,
+  CredentialRequest, DeliveryClaim, DeliveryEvidence, DeliveryPermit, DeliveryReport, DispatchResult, ExternalReceipt,
+  HostCalls, HostMethod, IntakeResult, LeaseRef, Manifest, OperationDispatch, OperationPrepared, PlanResult,
+  PrepareOperation, Ref, ReplyRoute, ReplyResult, ResolverResult, SkillInfo, SkillReference, UiContribution,
+  ToolDescription, UiMount, UiSlot, UiTarget, VerifiedInput, WorkClaim, WorkReport, WorkSpec,
 } from '@personal-agent/protocol';
 
 export type HostTransport = <Method extends HostMethod>(
@@ -62,6 +64,13 @@ export function createHostClient(call: HostTransport) {
     },
     turn: {
       chunk: (part: HostCalls['turn.chunk']['request'], signal?: AbortSignal) => call('turn.chunk', part, signal),
+    },
+    context: {
+      read: (input: HostCalls['context.read']['request'], signal?: AbortSignal) => call('context.read', input, signal),
+    },
+    connections: {
+      list: (input: HostCalls['connection.list']['request'] = {}, signal?: AbortSignal) => call('connection.list', input, signal),
+      report: (input: HostCalls['connection.report']['request'], signal?: AbortSignal) => call('connection.report', input, signal),
     },
   };
 }

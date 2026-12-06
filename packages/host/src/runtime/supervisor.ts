@@ -1,13 +1,15 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { encodeFrame, FrameReader, hostCapability, protocolMajor, ProtocolError, sdkVersion, validateEnvelope } from '@personal-agent/protocol';
-import type { CredentialRequest, Envelope, HostMethod } from '@personal-agent/protocol';
+import {
+  encodeFrame, FrameReader, hostCapability, maxFrameBytes, protocolMajor, ProtocolError, sdkVersion, validateEnvelope,
+} from '@personal-agent/protocol';
+import type { ContextRequest, CredentialRequest, Envelope, HostMethod } from '@personal-agent/protocol';
 import type { AuthorityClient } from '../storage/client.js';
 import { digest, guard } from '../storage/store.js';
 import { hostRequests } from '../transport/contracts.js';
-import type { ExtensionPackage, HostConfig, Installation, WorkerIdentity } from './model.js';
-import { loadPackage } from './packages.js';
+import { requiresReadyInstance, type ExtensionPackage, type HostConfig, type Installation, type WorkerIdentity } from './model.js';
+import { loadPackage, loadSkill } from './packages.js';
 import type { PrivateConfig } from './private-config.js';
 import { createProcessJob } from './windows-job.js';
 
@@ -62,11 +64,9 @@ export class Supervisor {
 
   private async refresh(): Promise<void> {
     await this.authority.call('tick', []);
-    const all = await this.authority.call('installations', []);
+    const { items: all, activeCapabilities } = await this.authority.call('installations', []);
     if (this.closing) return;
-    const active = new Set(all.filter(item => item.state === 'ACTIVE').flatMap(item =>
-      item.manifest.provides.filter(cap => !this.config.providers?.[`${cap.capability}@${cap.major}`] ||
-        this.config.providers[`${cap.capability}@${cap.major}`] === item.id).map(cap => `${cap.capability}@${cap.major}`)));
+    const active = new Set(activeCapabilities);
     for (const installation of all) {
       const slot = this.running.get(installation.id);
       const missing = installation.manifest.requires.find(dep => !dep.optional && !active.has(`${dep.capability}@${dep.major}`));
@@ -79,10 +79,16 @@ export class Supervisor {
         await this.authority.call('end', [installation.id, undefined, undefined, false, installation.version], true);
         continue;
       }
+      if (installation.state === 'ACTIVE' && missing && installation.manifest.runtime === 'declarative') {
+        await this.authority.call('end', [installation.id, undefined, `Missing required capability ${missing.capability}@${missing.major}`,
+          false, installation.version], true);
+        continue;
+      }
       if (!installation.desiredEnabled || this.starting.has(installation.id) ||
         !['STARTING', 'BLOCKED'].includes(installation.state)) continue;
+      const declarative = installation.manifest.runtime === 'declarative';
       if (installation.failures >= (this.config.limits?.restartLimit ?? 3) ||
-        Date.now() < (this.retry.get(installation.id) ?? 0) || this.running.size + this.starting.size >= 8) continue;
+        Date.now() < (this.retry.get(installation.id) ?? 0) || !declarative && this.running.size + this.starting.size >= 8) continue;
       if (missing) {
         if (installation.state === 'STARTING') await this.authority.call('end',
           [installation.id, undefined, `Missing required capability ${missing.capability}@${missing.major}`, false, installation.version], true);
@@ -90,6 +96,7 @@ export class Supervisor {
       }
       const work = this.launch(installation).finally(() => this.starting.delete(installation.id));
       this.starting.set(installation.id, work);
+      if (declarative) await work;
     }
   }
 
@@ -97,8 +104,14 @@ export class Supervisor {
     let worker: WorkerIdentity | undefined;
     try {
       const pkg = await loadPackage(installation.digest, this.config.packages ?? {});
-      guard(pkg.manifest.runtime === 'process' && pkg.entry, 'UNAVAILABLE', 'This deployment has no verified launcher for the extension runtime');
       if (this.closing) return;
+      if (pkg.manifest.runtime === 'declarative') {
+        guard(!pkg.entry && !pkg.manifest.provides.length, 'UNAVAILABLE',
+          'Declarative extensions can only activate package resources');
+        await this.authority.call('activateDeclarative', [installation.id, pkg.digest], true);
+        return;
+      }
+      guard(pkg.manifest.runtime === 'process' && pkg.entry, 'UNAVAILABLE', 'This deployment has no verified launcher for the extension runtime');
       const init = await this.authority.call('start', [installation.id, pkg.digest], true);
       worker = { id: init.instanceId, kind: 'instance', generation: init.generation };
       if (this.closing) {
@@ -197,6 +210,7 @@ export class Supervisor {
   private async call(slot: Slot, method: HostMethod, frame: Envelope): Promise<void> {
     let result: unknown;
     try {
+      guard(slot.phase !== 'DRAINING' || !requiresReadyInstance(method), 'LEASE_STALE', 'Extension instance is draining');
       const input = hostRequests[method](frame.payload);
       this.privateConfig.checkPublic(input);
       const deadline = Math.min(frame.deadlineAt ?? Date.now() + 8000, Date.now() + 8000);
@@ -207,9 +221,15 @@ export class Supervisor {
         guard(binding, 'FORBIDDEN', 'Credential is outside this workspace');
         await this.authority.call('authorizeCredential', [slot.worker, request, binding, deadline], true);
         value = { apiKey: this.privateConfig.read(this.config.workspaceId, request.connectorId, request.credentialRef) };
+      } else if (method === 'context.read') {
+        const { context, selection } = await this.authority.call('contextForWorker', [slot.worker, input as ContextRequest, deadline]);
+        const selectedSkill = selection && await loadSkill(selection, this.config.packages ?? {});
+        const assembled = { ...context, selectedSkill };
+        value = Buffer.byteLength(JSON.stringify(assembled)) <= maxFrameBytes - 1024 ? assembled : context;
       } else {
         value = await this.authority.call('hostCall', [slot.worker, method, input, deadline], method === 'work.renew' || method === 'gateway.admit');
       }
+      guard(slot.phase !== 'DRAINING' || !requiresReadyInstance(method), 'COMMIT_UNKNOWN', 'Extension began draining before the host response');
       result = { ok: true, value };
     } catch (error) {
       const fault = error instanceof ProtocolError ? error : new ProtocolError('COMMIT_UNKNOWN', 'Host operation did not return a confirmed result');

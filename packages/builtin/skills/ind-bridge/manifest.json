@@ -1,0 +1,16 @@
+{
+  "manifestVersion": 1,
+  "id": "iap-sdk.ind-bridge",
+  "version": "0.3.1",
+  "description": "Build and verify industrial software adapters using the IAP SDK.",
+  "runtime": "declarative",
+  "protocol": [1],
+  "sdkRange": "^1.1.0",
+  "provides": [],
+  "requires": [],
+  "permissions": [],
+  "limits": { "maxConcurrent": 1, "maxQueueItems": 1 },
+  "contributes": {
+    "skills": [{ "id": "ind-bridge", "version": "0.3.1", "entry": "ind-bridge/SKILL.md" }]
+  }
+}

@@ -4,7 +4,8 @@
   "private": true,
   "type": "module",
   "exports": {
-    "./agent-adapter": "./dist/extensions/agent-adapter/index.js"
+    "./agent-adapter": "./dist/extensions/agent-adapter/index.js",
+    "./skills/extension-creator/SKILL.md": "./skills/extension-creator/SKILL.md"
   },
   "dependencies": {
     "@personal-agent/agent-sdk": "workspace:^",

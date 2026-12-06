@@ -132,9 +132,10 @@ export class Operations {
     id, workId, notificationId, connectorId, actionKind, resource, json(params), paramsDigest));
   }
 
-  prepare(worker: WorkerIdentity, { operationSnapshot, ...request }: PrepareOperation) {
+  prepare(worker: WorkerIdentity, { operationSnapshot, ...request }: PrepareOperation, connectorAllowed: (work: WorkRow) => boolean) {
     const prepared = this.db.command(worker.id, request.commandId, ['work.prepareOperation', request], () => {
       const { work, attempt } = this.queue.effective(worker, request);
+      guard(connectorAllowed(work), 'FORBIDDEN', 'Connector is outside the attempt capability');
       guard(attempt.purpose !== 'RECONCILE' && (work.kind === 'STEP' || work.kind === 'TURN_TOOL'),
         'FORBIDDEN', 'This attempt cannot prepare an external operation');
       const step = parse<{ connectorId?: string; action: string; resourceKey?: string; params?: unknown }>(work.spec);
@@ -153,7 +154,8 @@ export class Operations {
     return { ...prepared, status: op.status, dispatchGeneration: String(op.dispatch_generation), externalRef: op.external_ref ?? undefined };
   }
 
-  dispatch(worker: WorkerIdentity, request: DeliveryClaim & { connectorId?: string }, gateway: boolean): OperationDispatch {
+  dispatch(worker: WorkerIdentity, request: DeliveryClaim & { connectorId?: string }, gateway: boolean,
+    connectorReady?: (work: WorkRow) => boolean): OperationDispatch {
     const { connectorId, ...claim } = request;
     const requestDigest = digest([gateway ? 'gateway.authorizeDispatch' : 'work.authorizeDispatch', claim]);
     const old = this.db.previous<{ operationId: string }>(worker.id, request.commandId, requestDigest);
@@ -167,6 +169,10 @@ export class Operations {
     const { work, attempt } = this.queue.effective(worker, request);
     guard(work.id === operation.work_id, 'FORBIDDEN', 'Attempt does not own the operation');
     this.db.record(worker.id, request.commandId, requestDigest, { operationId: operation.id });
+    if (operation.status === 'PREPARED' && attempt.purpose !== 'RECONCILE' && connectorReady && !connectorReady(work)) {
+      this.queue.holdUnsent(work, 'RETRY');
+      return { ...snapshot, status: 'CONNECTOR_UNAVAILABLE' };
+    }
     if (operation.status !== 'PREPARED' || attempt.purpose === 'RECONCILE') return snapshot;
     guard(work.kind === 'TURN_TOOL' || !this.isBashConnector(operation.connector_id),
       'FORBIDDEN', 'Only turn tools can write through a Bash connector');
@@ -283,16 +289,21 @@ export class Operations {
     }
   }
 
-  verifyReconciliation(worker: WorkerIdentity, operationId: string, commandId: string, lease?: ReconcileRef): boolean {
+  verifyReconciliation(worker: WorkerIdentity, operationId: string, commandId: string, lease?: ReconcileRef, connectorId?: string): boolean {
     if (!lease) return false;
     const { work, attempt } = this.queue.effective(worker, { ...lease, commandId });
-    guard(attempt.purpose === 'RECONCILE' && this.get(operationId).work_id === work.id,
+    const operation = this.get(operationId);
+    guard(attempt.purpose === 'RECONCILE' && operation.work_id === work.id &&
+      (connectorId === undefined || operation.connector_id === connectorId),
       'FORBIDDEN', 'Attempt cannot verify this operation');
     return true;
   }
 
-  workReceipt(worker: WorkerIdentity, { commandId, reconciliation, notSent, ...receipt }: WorkReceipt, bashAuthorized: boolean) {
-    const verifiedReconciliation = this.verifyReconciliation(worker, receipt.operationId, commandId, reconciliation);
+  workReceipt(worker: WorkerIdentity, { commandId, reconciliation, notSent, ...receipt }: WorkReceipt,
+    authorization: { connector: boolean; bash: boolean }) {
+    const verifiedReconciliation = this.verifyReconciliation(worker, receipt.operationId, commandId, reconciliation, receipt.connectorId);
+    guard(authorization.connector || worker.kind === 'instance' && (this.ownsDispatch(worker, receipt) || verifiedReconciliation),
+      'FORBIDDEN', 'Receipt requires the original dispatch or an effective reconciliation');
     if (notSent) {
       guard(receipt.outcome === 'FAILED' && receipt.effect === 'NONE' && receipt.dispatchGeneration !== undefined,
         'BAD_REQUEST', 'Confirmed non-dispatch requires a failed result with no effect and a dispatch generation');
@@ -305,7 +316,7 @@ export class Operations {
         guard(attempt.id === op.dispatch_attempt_id, 'FORBIDDEN', 'Attempt does not own this dispatch');
       }
     }
-    return this.receipt(receipt, { verifiedReconciliation, retryableNotSent: Boolean(notSent), bashAuthorized });
+    return this.receipt(receipt, { verifiedReconciliation, retryableNotSent: Boolean(notSent), bashAuthorized: authorization.bash });
   }
 
   recoverPartial(limit: number, recoverTurnRun: (runId: string) => void): number {
@@ -316,6 +327,14 @@ export class Operations {
       if (work.kind === 'TURN_TOOL' && work.run_id) recoverTurnRun(work.run_id);
     }
     return operations.length;
+  }
+
+  private ownsDispatch(worker: WorkerIdentity, receipt: Receipt & { operationId: string }): boolean {
+    return Boolean(receipt.dispatchGeneration && this.db.get(`SELECT 1 FROM operations o
+      JOIN attempts a ON a.workspace_id=o.workspace_id AND a.id=o.dispatch_attempt_id
+      WHERE o.workspace_id=:ws AND o.id=? AND o.connector_id=? AND o.dispatch_generation=?
+        AND a.worker_id=? AND a.instance_generation=?`,
+    receipt.operationId, receipt.connectorId, receipt.dispatchGeneration, worker.id, worker.generation));
   }
 
   recoverUnattached(limit: number): void {

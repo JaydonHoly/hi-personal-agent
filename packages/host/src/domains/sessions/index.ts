@@ -391,7 +391,7 @@ export class Sessions {
     return { focusScopeId, focusSeq, expiresAt: iso(expiresAt) };
   }
 
-  snapshot(scopeId: string, before: string, limit: number) {
+  snapshot(scopeId: string, before: string, limit: number, throughInputSeq?: string) {
     const { id, kind, title } = this.scope(scopeId);
     const rows = this.db.all<{ seq: string; kind: string; recordId: string; summary: string | null; lastChunkSeq: string | null;
       sourceWorkspaceId: string | null; sourceInputId: string | null }>(
@@ -400,7 +400,10 @@ export class Sessions {
       FROM timeline_entries t LEFT JOIN inputs i ON i.workspace_id=t.workspace_id AND i.id=t.record_id
       LEFT JOIN turns r ON r.workspace_id=t.workspace_id AND r.id=t.record_id
       LEFT JOIN incoming_input_links e ON e.workspace_id=t.workspace_id AND e.id=t.record_id
-      WHERE t.workspace_id=:ws AND t.scope_id=? AND t.seq<? ORDER BY t.seq DESC LIMIT ?`, scopeId, before, limit + 1);
+      WHERE t.workspace_id=:ws AND t.scope_id=? AND t.seq<? AND
+        (? IS NULL OR COALESCE(CASE t.kind WHEN 'input' THEN i.received_seq WHEN 'turn' THEN r.through_input_seq+1 END, t.seq)
+          <= CAST(? AS INTEGER))
+      ORDER BY t.seq DESC LIMIT ?`, scopeId, before, throughInputSeq ?? null, throughInputSeq ?? null, limit + 1);
     const items = rows.slice(0, limit).map(({ lastChunkSeq, sourceWorkspaceId, sourceInputId, ...item }) => ({
       ...item, contentRef: lastChunkSeq && lastChunkSeq !== '0' ? { kind: 'turn.chunks', turnId: item.recordId, lastChunkSeq } :
         sourceWorkspaceId && sourceInputId ? { kind: 'input', workspaceId: sourceWorkspaceId, inputId: sourceInputId } : undefined,

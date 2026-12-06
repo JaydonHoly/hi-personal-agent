@@ -24,6 +24,17 @@ export class Registry {
       WHERE workspace_id=:ws AND state!='REMOVED' ORDER BY id`).map(row => this.map(row));
   }
 
+  active() {
+    return this.db.all<InstallationRow>(`SELECT ${installationColumns} FROM extension_installations
+      WHERE workspace_id=:ws AND state='ACTIVE' ORDER BY id`).map(row => this.map(row))
+      .filter(item => this.missing(item.manifest).every(dependency => dependency.optional));
+  }
+
+  activeCapabilities(): string[] {
+    return this.db.all<{ key: string }>(`SELECT capability || '@' || major AS key FROM capability_bindings
+      WHERE workspace_id=:ws AND active=1`).map(row => row.key);
+  }
+
   get(id: string): Installation | undefined {
     const row = this.db.get<InstallationRow>(`SELECT ${installationColumns} FROM extension_installations WHERE workspace_id=:ws AND id=?`, id);
     return row && this.map(row);
@@ -51,6 +62,7 @@ export class Registry {
           this.db.run(`UPDATE extension_installations SET state='DRAINING', version=version+1, failures=0,
             next_package_digest=?, next_manifest=? WHERE workspace_id=:ws AND id=?`, pkg.digest, json(pkg.manifest), id);
           this.withdraw(id, 'DRAINING');
+          this.uiChanged(prior!);
         } else {
           this.db.run(`INSERT INTO extension_installations(workspace_id, id, package_digest, manifest, version, state, desired_enabled)
             VALUES(:ws, ?, ?, ?, 1, 'DISABLED', 0) ON CONFLICT(workspace_id,id) DO UPDATE SET
@@ -69,6 +81,7 @@ export class Registry {
           this.db.run(`UPDATE extension_installations SET desired_enabled=0, state=CASE WHEN state='BLOCKED' THEN 'DISABLED' ELSE 'DRAINING' END,
             version=version+1, blocked_reason=NULL WHERE workspace_id=:ws AND id=?`, id);
           this.withdraw(id, 'DRAINING');
+          if (installation.state === 'ACTIVE') this.uiChanged(installation);
         } else {
           guard(installation.state === 'DISABLED', 'INVALID_TRANSITION', 'Disable the extension before removal');
           this.db.run(`UPDATE extension_installations SET state='REMOVED', version=version+1 WHERE workspace_id=:ws AND id=?`, id);
@@ -84,7 +97,14 @@ export class Registry {
       AND state IN ('STARTING', 'READY', 'DRAINING')`, instanceState, id);
   }
 
+  private uiChanged(installation: Installation): void {
+    if (installation.manifest.contributes?.ui?.length) {
+      this.db.change('access.changed', this.db.workspaceId, { kind: 'extension-contributions', extensionId: installation.id });
+    }
+  }
+
   bootRecovery(): string[] {
+    for (const item of this.list()) if (item.state === 'ACTIVE') this.uiChanged(item);
     const ids = this.db.all<{ id: string }>(`SELECT id FROM extension_instances WHERE workspace_id=:ws
       AND state IN ('STARTING','READY','DRAINING')`).map(row => row.id);
     this.db.run(`UPDATE extension_instances SET state='LOST' WHERE workspace_id=:ws AND state IN ('STARTING','READY','DRAINING')`);
@@ -96,7 +116,8 @@ export class Registry {
   }
 
   instances() {
-    return this.db.all(`SELECT id AS instanceId, extension_id AS extensionId, provider_version AS providerVersion,
+    return this.db.all<{ instanceId: string; extensionId: string; providerVersion: string; generation: string; state: string }>(
+      `SELECT id AS instanceId, extension_id AS extensionId, provider_version AS providerVersion,
       CAST(generation AS TEXT) AS generation, state FROM extension_instances WHERE workspace_id=:ws
       ORDER BY rowid DESC LIMIT 100`);
   }
@@ -137,6 +158,7 @@ export class Registry {
     }
     this.db.run("UPDATE extension_instances SET state='READY' WHERE workspace_id=:ws AND id=?", instanceId);
     this.db.run("UPDATE extension_installations SET state='ACTIVE', version=version+1 WHERE workspace_id=:ws AND id=?", id);
+    this.uiChanged(installation);
     return routes;
   }
 
@@ -147,11 +169,14 @@ export class Registry {
       : [provided]);
   }
 
+  private missing(manifest: Manifest) {
+    return manifest.requires.filter(dep => !this.db.get(
+      'SELECT 1 FROM capability_bindings WHERE workspace_id=:ws AND capability=? AND major=? AND active=1', dep.capability, dep.major));
+  }
+
   private dependencies(manifest: Manifest): string[] {
     const optional: string[] = [];
-    for (const dep of manifest.requires) {
-      if (this.db.get('SELECT 1 FROM capability_bindings WHERE workspace_id=:ws AND capability=? AND major=? AND active=1',
-        dep.capability, dep.major)) continue;
+    for (const dep of this.missing(manifest)) {
       guard(dep.optional, 'UNAVAILABLE', `Missing required capability ${dep.capability}@${dep.major}`);
       optional.push(dep.capability);
     }
@@ -177,6 +202,7 @@ export class Registry {
       const instance = this.instance(instanceId);
       if (instance.extension_id !== id || ['STOPPED', 'LOST'].includes(instance.state)) return false;
     } else if (expectedVersion !== undefined && this.get(id)?.version !== expectedVersion) return false;
+    const installation = this.get(id);
     this.withdraw(id, reason ? 'LOST' : 'STOPPED');
     this.db.run(`UPDATE extension_installations SET state=CASE WHEN desired_enabled=0 THEN 'DISABLED'
       WHEN next_package_digest IS NOT NULL THEN 'STARTING' ELSE 'BLOCKED' END,
@@ -184,6 +210,7 @@ export class Registry {
       package_digest=COALESCE(next_package_digest, package_digest), manifest=COALESCE(next_manifest, manifest),
       next_package_digest=NULL, next_manifest=NULL,
       version=version+1 WHERE workspace_id=:ws AND id=?`, reason ?? null, Number(Boolean(reason && countFailure)), id);
+    if (installation?.state === 'ACTIVE') this.uiChanged(installation);
     return true;
   }
 }

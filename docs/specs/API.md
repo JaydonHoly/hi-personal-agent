@@ -28,6 +28,8 @@
 
 ## 工作空间管理的目标接口
 
+扩展管理使用独立的 `/runtime/v1/workspaces/{workspaceId}`。安装目录的简介检索、包内 README 和生命周期命令见 [扩展控制面合同](extensions.md#非核心扩展失效时的最低可用性)。
+
 `GET /api/v1/workspaces?cursor=...` 返回 `{ items, nextCursor }`。列表项含 `workspaceId`、`title`、`state`、`version` 和 `isDefault`。`state` 为 `ACTIVE`、`ARCHIVING` 或 `ARCHIVED`。归档空间仍可查询。已受理的清理通过列表项的 `pendingAction: 'PURGE'` 显示，清理完成后移除该项。
 
 `POST /api/v1/workspaces` 接收 `{ commandId, title }`。宿主校验创建权限。成功返回可用空间的列表项，相同命令沿用原空间身份。默认空间切换和生命周期变更使用该空间的 `POST /commands`。
@@ -120,7 +122,8 @@
 | 路径 | 响应 |
 | --- | --- |
 | `GET /workbench?viewId=...` | `{ streamEpoch, asOfSeq, focus, eventItems, taskItems, recentChats, pendingInputs }`。三个列表各带分页游标。浏览器保留自己当前的导航，只有恢复同一视图时应用 `focus`。 |
-| `GET /capabilities` | `{ connectorKinds, workerProtocol, activeConnectors, executionSdk? }`。`executionSdk: [1]` 声明支持步骤视图、操作快照和工作器未发证据。连接器类型与可用能力取自服务登记，设备领取中再次校验。 |
+| `GET /capabilities` | `{ connectorKinds, workerProtocol, activeConnectors, configuredConnectors, mcpConnections, executionSdk? }`。`executionSdk: [1]` 声明支持步骤视图、操作快照和工作器未发证据。`activeConnectors` 保留活动渠道连接 ID。`mcpConnections` 给出 `{connectorId, capability, major, version, status}`，状态随当前实例报告及其期限变化。 |
+| `GET /ui-contributions?slot=...&objectId=...&version=...` | 返回 `{items}`。描述含原目标、`extensionId`、`contributionId`、`generation`、`expiresAt` 和同源 `src`。任务使用当前任务版本，产物使用属于该对象的不可变产物版本 ID。无授权挂载时返回空列表。 |
 | `GET /collections/{events\|tasks\|chats}?cursor=...&filter=...&q=...` | `{ items, nextCursor, asOfSeq }`。事件筛选 `unread/pending/closed`，任务筛选 `active/recent/archived`，普通会话支持最近活动和关键词搜索。 |
 | `GET /scopes/{scopeId}?before=...&limit=...` | `{ scope, timeline, asOfSeq, nextCursor }`。`scope` 含 `id, kind, title, state` 及对应业务 ID。时间轴项含 `seq, kind, recordId, summary` 和可用内容引用。事件范围含办理任务链接。 |
 | `GET /tasks/{taskId}/runs?cursor=...` | `{ task, items, nextCursor, asOfSeq }`。任务头至少返回 `id, homeScopeId, origin, revisionNo, currentRunId, status, version, archivedAt`。执行条目含状态、步骤摘要和产物引用。 |
@@ -132,6 +135,8 @@
 | `GET /exports/manifest?scopeId=...&cursor=...` | 返回授权范围内的消息、任务版本、执行记录、产物版本及不可用引用。清单可分页，内容通过版本下载接口取得。 |
 
 `GET /workbench` 可作为初次连接或缓存失效后的重取入口。当前范围仍需查询 `/scopes/{scopeId}`。浏览器请求范围时捕获本地焦点序号。只有该序号仍匹配时才把快照放进中间视图。
+
+UI 使用当前目标和焦点过滤异步挂载结果。加载 `src` 时，宿主再次检查对象版本、安装代次、`ui.mount:<extensionId>` 授权和包摘要。HTML 响应使用禁脚本、禁外部资源的 CSP 沙箱。前端在空沙箱 iframe 中展示，保留通用详情作为回落。收到授权变更、`access.changed` 的 `data.kind=extension-contributions`、对象版本变化或到达 `expiresAt` 时，前端移除原挂载并重新查询。工作区切换和内容加载失败也移除原挂载。
 
 ### `GET /changes?after={epoch:seq}`
 
@@ -171,6 +176,8 @@ Bash 工作用 `agent.tool.bash@1` 与 `connector.<connectorId>@1` 配对的设�
 `report.wait` 为 `{ reason, wakeAt?, deadlineAt?, refId? }`。`reason` 使用[步骤等待类型](state-machines.md)，`refId` 指向相应的审批、操作或设备。模型步骤与只读工具步骤可用有效领取直接报告结果。外部写操作的完成必须能引用有效回执。通知发送记录为同一种操作，其状态由渠道回执更新。
 
 ### 来源接入与能力合同
+
+`connector.put` 可用 `kind=mcp` 和包含 `capability`、`major` 的 `settings` 将连接绑定到活动工具提供方。连接 ID 固定其能力、服务设置和凭据引用。更换服务、能力或凭据绑定时登记新的连接 ID，原连接用于核对已有操作。已有引用可轮换同一绑定的密钥。系统配置将已登记的 MCP ID 分配给渠道或 Bash 时，该工作区启动报告 `CONNECTOR_CONFLICT`。健康报告需匹配活动实例和配置版本。它只影响该连接的工作领取和首次派发。执行许可与回执继续使用对应的工作尝试、原操作和派发代次。进程适配器通过 [Extension SDK 宿主端口](sdk.md#extension-sdk)读取分配的连接、报告健康和读取当前工作上下文。
 
 `POST /connectors/{connectorId}/ingress` 为签名验证后的来源入口。适配器归一化为 `{ kind: "observations", observations: [{ sourceKey, occurredAt, payloadRef }] }` 或 `{ kind: "receipt", operationId?, externalRef?, receiptKey, evidenceRef, outcome?, effect? }`。来源报告可用 `operationId` 或已登记的外部身份反查操作。无法确定归属的回执保存待核对证据。推送使用事件唯一键去重。
 

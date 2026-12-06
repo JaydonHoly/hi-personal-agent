@@ -22,7 +22,7 @@ export async function eventually(read, condition, description, milliseconds = 10
 export const lease = claim => ({ attemptId: claim.attemptId, leaseToken: claim.leaseToken, commandId: randomUUID() });
 export const route = (connectorId, threadRef) => ({ connectorId, conversationRef: 'workspace-chat', threadRef, replyToRef: `incoming-${threadRef}` });
 
-export async function fixture(t, { extensions = true, limits = {}, extraWorkspaces = [], channelFixture, configure } = {}) {
+export async function fixture(t, { extensions = true, limits = {}, extraWorkspaces = [], channelFixture, configure, extensionPackages = [] } = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'pa-test-'));
   const pending = new Map();
   const queues = new Map();
@@ -117,6 +117,21 @@ export async function fixture(t, { extensions = true, limits = {}, extraWorkspac
     config.packages[digest] = staged;
     packages[id] = digest;
   }
+  for (const { manifest, files } of extensionPackages) {
+    const staged = join(directory, manifest.id);
+    await mkdir(staged);
+    for (const [name, content] of Object.entries({ ...files,
+      'manifest.json': JSON.stringify(manifest),
+      'fixture-config.json': JSON.stringify({ url: driverUrl, name: manifest.id, capabilities: manifest.provides }),
+    })) {
+      const destination = join(staged, name);
+      await mkdir(dirname(destination), { recursive: true });
+      await writeFile(destination, content);
+    }
+    const digest = await packageDigest(staged);
+    config.packages[digest] = staged;
+    packages[manifest.id] = digest;
+  }
 
   async function request(prefix, path, { method = 'GET', payload, binary, headers = {}, signal, workspace = workspaceId, raw = false } = {}) {
     const base = workspace ? `/${prefix}/v1/workspaces/${workspace}` : `/${prefix}/v1`;
@@ -130,7 +145,9 @@ export async function fixture(t, { extensions = true, limits = {}, extraWorkspac
     body: binary ?? (payload === undefined ? undefined : JSON.stringify(payload)) });
     if (raw) return response;
     if (path.startsWith('/changes') && response.ok) return response;
-    if (path.endsWith('/content') && method === 'GET' && response.ok) return { status: response.status, data: Buffer.from(await response.arrayBuffer()) };
+    if (path.split('?')[0].endsWith('/content') && method === 'GET' && response.ok) {
+      return { status: response.status, data: Buffer.from(await response.arrayBuffer()), headers: response.headers };
+    }
     const text = await response.text();
     return { status: response.status, data: text ? JSON.parse(text) : null, headers: response.headers };
   }

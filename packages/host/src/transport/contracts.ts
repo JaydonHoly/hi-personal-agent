@@ -1,4 +1,6 @@
-import { compileSchema, counterPattern, ProtocolError, uuidPattern } from '@personal-agent/protocol';
+import {
+  compileSchema, counterPattern, ProtocolError, uuidPattern, validateConnectionHealth, validateConnectionQuery, validateContextRequest,
+} from '@personal-agent/protocol';
 import type { HostMethod } from '@personal-agent/protocol';
 import type { ExtensionCommand } from '../runtime/registry.js';
 import type { BusinessCommand, BusinessInput } from '../runtime/model.js';
@@ -15,13 +17,11 @@ const bool = { type: 'boolean' };
 const openObject = { type: 'object' };
 const obj = (properties: Record<string, object>, required = Object.keys(properties)) =>
   ({ type: 'object', properties, required, additionalProperties: false });
-const validate = <T>(schema: object) => {
-  const compiled = compileSchema<T>(schema);
-  return (input: unknown): T => {
-    if (!compiled(input)) throw new ProtocolError('BAD_REQUEST', 'Invalid request fields or values');
-    return input;
-  };
+const requireValid = <T>(check: (input: unknown) => input is T) => (input: unknown): T => {
+  if (!check(input)) throw new ProtocolError('BAD_REQUEST', 'Invalid request fields or values');
+  return input;
 };
+const validate = <T>(schema: object) => requireValid(compileSchema<T>(schema));
 function bounded<T>(check: (input: unknown) => T): (input: unknown) => T {
   return input => {
     const parsed = check(input);
@@ -34,6 +34,7 @@ const command = { commandId: id };
 const lease = { ...command, attemptId: id, leaseToken: string(256) };
 const reconciliation = obj({ attemptId: lease.attemptId, leaseToken: lease.leaseToken });
 const credentialRef = { type: 'string', pattern: '^[a-zA-Z0-9_.-]{1,100}$' };
+const extensionId = { type: 'string', maxLength: 100, pattern: '^[a-z][a-z0-9-]*[.][a-z][a-z0-9-]*$' };
 const dispatch = obj({ ...lease, operationId: id });
 const route = obj({ connectorId: id, conversationRef: string(512), threadRef: string(512), replyToRef: string(512) },
   ['connectorId', 'conversationRef']);
@@ -78,7 +79,7 @@ export const validateExtensionCommand = validate<ExtensionCommand>(obj({
 export const validateDispatchControl = validate<{ commandId: string; mode: 'PAUSE' | 'RESUME' }>(obj({ ...command, mode: literal('PAUSE', 'RESUME') }));
 export const validatePair = validate<{ pairCode: string }>(obj({ pairCode: string(128) }));
 export const validateCredentialWrite = validate<{ connectorId: string; extensionId: string; apiKey: string }>(obj({
-  connectorId: id, extensionId: { type: 'string', pattern: '^[a-z][a-z0-9-]*[.][a-z][a-z0-9-]*$' }, apiKey: string(4096),
+  connectorId: id, extensionId, apiKey: string(4096),
 }));
 export const validateUpload = validate<{ commandId: string; size: number; sha256: string; mime: string }>(obj({
   ...command, size: number(0, 32 * 1024 * 1024), sha256: { type: 'string', pattern: '^[0-9a-f]{64}$' },
@@ -105,6 +106,9 @@ export const hostRequests = {
   'work.receipt': validate(obj({ ...receiptProperties, ...command, operationId: id, reconciliation,
     notSent: obj({ dispatchAttempt: reconciliation }, []) }, [...receiptRequired, 'commandId', 'operationId'])),
   'turn.chunk': validate(obj({ ...lease, chunkSeq: counter, text: string(16_384) })),
+  'context.read': requireValid(validateContextRequest),
+  'connection.list': requireValid(validateConnectionQuery),
+  'connection.report': bounded(requireValid(validateConnectionHealth)),
 } satisfies Record<HostMethod, (payload: unknown) => unknown>;
 
 export const validateIngress = validate<

@@ -1,3 +1,5 @@
+import type { UiSlot } from './generated.js';
+
 export type Ref = Readonly<{ kind: string; id: string; versionId?: string }>;
 
 export type ReplyRoute = Readonly<{
@@ -55,6 +57,26 @@ export type DeliveryReport = Readonly<{
 
 export type LeaseRef = Readonly<{ attemptId: string; leaseToken: string; commandId: string }>;
 export type ReconcileRef = Pick<LeaseRef, 'attemptId' | 'leaseToken'>;
+export type ToolDescription = { action: string; description?: string; inputSchema: { type: 'object'; [key: string]: unknown } };
+export type ConnectionHealth = Readonly<{
+  connectorId: string; version: string; status: 'READY' | 'UNAVAILABLE'; tools?: readonly ToolDescription[];
+}>;
+export type ConnectionQuery = { after?: string };
+export type AssignedConnection = {
+  connectorId: string; version: string; capability: string; major: number; settings: Record<string, unknown>; credentialRef?: string;
+};
+export type ContextRequest = ReconcileRef & { extensionId?: string; skill?: { id: string; version: string } };
+export type SkillInfo = { id: string; version: string; extensionId: string; description?: string };
+export type ContributionContext = {
+  scopeId: string;
+  skills: SkillInfo[];
+  selectedSkill?: SkillInfo & { markdown: string; directory?: string };
+  memory?: { throughSeq: string; items: { seq: string; kind: string; recordId: string; summary: string | null }[] };
+  tools: (ToolDescription & { connectorId: string; capability: string; major: number })[];
+  toolsTruncated?: true;
+};
+export type UiTarget = { slot: UiSlot; objectId: string; version: string };
+export type UiMount = UiTarget & { extensionId: string; contributionId: string; generation: string; expiresAt: string; src: string };
 export type CredentialRequest = Readonly<{ connectorId: string; credentialRef: string; attempt?: ReconcileRef }>;
 export type ExternalReceipt = Readonly<{
   commandId: string;
@@ -138,6 +160,9 @@ export interface HostCalls {
   'work.authorizeDispatch': { request: DeliveryClaim; response: OperationDispatch };
   'work.receipt': { request: WorkReceipt; response: { status: string } };
   'turn.chunk': { request: LeaseRef & { chunkSeq: string; text: string }; response: { chunkSeq: string } };
+  'context.read': { request: ContextRequest; response: ContributionContext };
+  'connection.list': { request: ConnectionQuery; response: { items: AssignedConnection[]; nextAfter?: string } };
+  'connection.report': { request: ConnectionHealth; response: { expiresAt: string } };
 }
 
 export type HostMethod = keyof HostCalls;

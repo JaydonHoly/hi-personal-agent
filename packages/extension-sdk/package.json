@@ -1,9 +1,16 @@
 {
   "name": "@personal-agent/extension-sdk",
-  "version": "1.0.0",
+  "version": "1.1.0",
+  "description": "Personal Agent extension lifecycle and typed host ports",
+  "license": "MIT",
   "type": "module",
   "engines": { "node": ">=22.16.0 <25" },
-  "exports": { ".": { "types": "./dist/index.d.ts", "default": "./dist/index.js" } },
+  "exports": {
+    ".": { "types": "./dist/index.d.ts", "default": "./dist/index.js" },
+    "./package": { "types": "./dist/package.d.ts", "default": "./dist/package.js" }
+  },
+  "bin": { "personal-agent-extension": "./dist/cli.js" },
   "files": ["dist", "README.md"],
+  "scripts": { "prepack": "pnpm --dir ../.. generate && tsc -b" },
   "dependencies": { "@personal-agent/execution-sdk": "workspace:^", "@personal-agent/protocol": "workspace:^" }
 }

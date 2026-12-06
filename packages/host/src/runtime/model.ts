@@ -1,4 +1,4 @@
-import type { Manifest } from '@personal-agent/protocol';
+import type { HostMethod, Manifest } from '@personal-agent/protocol';
 import type { AgentConfig } from '@personal-agent/builtin/agent-adapter';
 
 export type { AgentConfig } from '@personal-agent/builtin/agent-adapter';
@@ -7,6 +7,12 @@ export const agentProvider = 'personal-agent.agent';
 
 export const bashCapability = 'agent.tool.bash';
 export const bashAction = 'bash.run';
+
+const activeMethods = new Set<HostMethod>([
+  'credential.read', 'work.claim', 'work.prepareOperation', 'work.authorizeDispatch', 'gateway.admit', 'gateway.authorizeDispatch',
+  'gateway.advanceCheckpoint', 'gateway.checkpoint', 'context.read', 'connection.list', 'connection.report',
+]);
+export const requiresReadyInstance = (method: HostMethod): boolean => activeMethods.has(method);
 
 export interface ChannelConfig {
   extensionId: string;
@@ -57,7 +63,7 @@ export type BusinessInput = {
   text: string;
 };
 
-export type ExtensionPackage = { digest: string; manifest: Manifest; entry?: string };
+export type ExtensionPackage = { digest: string; manifest: Manifest; directory: string; entry?: string };
 export type Installation = {
   id: string;
   digest: string;

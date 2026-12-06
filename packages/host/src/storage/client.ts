@@ -23,7 +23,8 @@ export class AuthorityClient {
   constructor(private readonly config: AuthorityConfig) {}
 
   maintain(): void {
-    if (this.closing || this.worker || this.reason === 'JOURNAL_CORRUPT' || Date.now() < this.nextStart) return;
+    if (this.closing || this.worker || this.reason === 'JOURNAL_CORRUPT' || this.reason === 'CONNECTOR_CONFLICT' ||
+      Date.now() < this.nextStart) return;
     this.state = 'STARTING';
     let release: (() => void) | undefined;
     let worker: Worker;

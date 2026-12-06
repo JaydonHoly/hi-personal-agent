@@ -1,11 +1,14 @@
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { readFile, readdir, realpath, stat } from 'node:fs/promises';
-import { isAbsolute, resolve, sep } from 'node:path';
-import semver from 'semver';
-import { protocolMajor, sdkVersion, validateManifest } from '@personal-agent/protocol';
+import { createRequire } from 'node:module';
+import { dirname, isAbsolute, resolve } from 'node:path';
+import type { ContributionContext, SkillInfo } from '@personal-agent/protocol';
+import { readExtensionManifest, resolvePackageEntry } from '@personal-agent/extension-sdk/package';
 import { guard } from '../storage/store.js';
 import type { ExtensionPackage } from './model.js';
+
+const require = createRequire(import.meta.url);
 
 async function packageFiles(directory: string, base = ''): Promise<string[]> {
   const items = await readdir(resolve(directory, base), { withFileTypes: true });
@@ -44,25 +47,23 @@ export async function loadPackage(expectedDigest: string, directories: Readonly<
   guard(candidate && isAbsolute(candidate), 'FORBIDDEN', 'Package digest is not approved in local configuration');
   const directory = await realpath(candidate);
   guard(await packageDigest(directory) === expectedDigest, 'FORBIDDEN', 'Package content does not match its approved digest');
-  const manifestPath = resolve(directory, 'manifest.json');
-  guard((await stat(manifestPath)).size <= 64 * 1024, 'BAD_REQUEST', 'Manifest exceeds the size bound');
-  let manifest: unknown;
-  try { manifest = JSON.parse(await readFile(manifestPath, 'utf8')); }
-  catch { guard(false, 'BAD_REQUEST', 'Manifest is not valid JSON'); }
-  guard(validateManifest(manifest) && semver.valid(manifest.version) && semver.validRange(manifest.sdkRange),
-    'BAD_REQUEST', 'Manifest does not match a supported schema');
-  guard(manifest.protocol.includes(protocolMajor) && semver.satisfies(sdkVersion, manifest.sdkRange),
-    'UNSUPPORTED_CAPABILITY', 'Extension protocol or SDK version is incompatible');
-  guard(manifest.runtime !== 'transactional', 'FORBIDDEN', 'Transactional extensions are compiled into the authority');
-  const names = manifest.provides.map(item => `${item.capability}@${item.major}`);
-  guard(new Set(names).size === names.length, 'BAD_REQUEST', 'Manifest has duplicate capability contracts');
-  guard(manifest.provides.every(item => !item.capability.startsWith('gateway.delivery.')), 'BAD_REQUEST',
-    'Connector-specific delivery bindings are derived by the host');
-  const entry = manifest.entrypoints?.backend;
-  if (manifest.runtime === 'process') guard(entry, 'BAD_REQUEST', 'Process extension requires a backend entry');
-  for (const file of Object.values(manifest.entrypoints ?? {})) {
-    const path = resolve(directory, file);
-    guard(!isAbsolute(file) && path.startsWith(directory + sep) && (await stat(path)).isFile(), 'BAD_REQUEST', 'Entrypoint is outside the installed files');
-  }
-  return { digest: expectedDigest, manifest, entry: entry && resolve(directory, entry) };
+  const manifest = await readExtensionManifest(directory);
+  return { digest: expectedDigest, manifest, directory, entry: manifest.entrypoints?.backend && resolve(directory, manifest.entrypoints.backend) };
+}
+
+export async function readPackageText(directory: string, file: string, maxBytes: number): Promise<string> {
+  const path = await resolvePackageEntry(directory, file);
+  guard((await stat(path)).size <= maxBytes, 'BAD_REQUEST', 'Contribution source exceeds its size bound');
+  return readFile(path, 'utf8');
+}
+
+export async function loadSkill({ file, digest, ...info }: SkillInfo & { file: string; digest?: string },
+  directories: Readonly<Record<string, string>>): Promise<ContributionContext['selectedSkill']> {
+  try {
+    const entry = digest ? await resolvePackageEntry((await loadPackage(digest, directories)).directory, file) :
+      require.resolve('@personal-agent/builtin/skills/extension-creator/SKILL.md');
+    if ((await stat(entry)).size > 16 * 1024) return;
+    const markdown = await readFile(entry, 'utf8');
+    if (Buffer.byteLength(JSON.stringify(markdown)) <= 16 * 1024) return { ...info, markdown, directory: dirname(entry) };
+  } catch { /* An unavailable optional resource cannot block the remaining context. */ }
 }

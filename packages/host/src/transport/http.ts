@@ -3,10 +3,10 @@ import { createReadStream } from 'node:fs';
 import { realpath, stat } from 'node:fs/promises';
 import type { IncomingMessage, RequestListener, ServerResponse } from 'node:http';
 import { extname, resolve, sep } from 'node:path';
-import { counterPattern, maxFrameBytes, ProtocolError, uuidPattern } from '@personal-agent/protocol';
-import type { HostMethod, WorkClaim } from '@personal-agent/protocol';
+import { counterPattern, maxFrameBytes, ProtocolError, uuidPattern, validateUiTarget } from '@personal-agent/protocol';
+import type { HostMethod, UiMount, WorkClaim } from '@personal-agent/protocol';
 import type { ExtensionPackage, HostConfig, WorkerIdentity } from '../runtime/model.js';
-import { loadPackage } from '../runtime/packages.js';
+import { loadPackage, readPackageText } from '../runtime/packages.js';
 import type { PrivateConfig } from '../runtime/private-config.js';
 import type { Supervisor } from '../runtime/supervisor.js';
 import { maxListKey, type Collection, type ListKey } from '../storage/authority.js';
@@ -158,7 +158,7 @@ export function createTransport(authority: AuthorityClient, supervisor: Supervis
       guard(equal(bearer(req), config.adminToken), 'UNAUTHENTICATED', 'Management credential required');
       guard(controlPending < 16, 'RATE_LIMITED', 'Control request capacity reached');
       controlPending++;
-      try { await manage(req, res, path.slice(runtime.length)); } finally { controlPending--; }
+      try { await manage(req, res, url, path.slice(runtime.length)); } finally { controlPending--; }
       return;
     }
     const endpoint = path.slice(scope.length);
@@ -169,7 +169,7 @@ export function createTransport(authority: AuthorityClient, supervisor: Supervis
     try { await business(req, res, url, endpoint); } finally { pending--; }
   }
 
-  async function manage(req: IncomingMessage, res: ServerResponse, path: string): Promise<void> {
+  async function manage(req: IncomingMessage, res: ServerResponse, url: URL, path: string): Promise<void> {
     if (req.method === 'GET' && path === '/health') {
       let health: Awaited<ReturnType<import('../storage/authority.js').Authority['health']>> | undefined;
       try { health = await authority.call('health', [], true); } catch { /* The control server remains reachable. */ }
@@ -186,7 +186,24 @@ export function createTransport(authority: AuthorityClient, supervisor: Supervis
     }
     const { epoch } = await authority.call('header', [], true);
     res.setHeader('X-Workspace-Epoch', epoch);
-    if (req.method === 'GET' && path === '/extensions') return respond(res, 200, await authority.call('extensions', [], true));
+    if (req.method === 'GET' && path === '/extensions') {
+      const query = url.searchParams.get('q')?.trim();
+      guard(query === undefined || query.length <= 200, 'BAD_REQUEST', 'Extension search is too long');
+      return respond(res, 200, await authority.call('extensions', [query], true));
+    }
+    const readme = path.match(/^\/extensions\/([a-z][a-z0-9-]*\.[a-z][a-z0-9-]*)\/readme$/);
+    if (req.method === 'GET' && readme) {
+      const { digest, packageVersion } = await authority.call('extensionInfo', [readme[1]], true);
+      const pkg = await loadPackage(digest, config.packages ?? {});
+      let markdown: string;
+      try {
+        markdown = await readPackageText(pkg.directory, 'README.md', 256 * 1024);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw new ProtocolError('NOT_FOUND', 'Extension has no README');
+        throw error;
+      }
+      return respond(res, 200, { extensionId: readme[1], packageVersion, markdown });
+    }
     if (req.method === 'GET' && path === '/execution-status') return respond(res, 200, await authority.call('executionStatus', [], true));
     if (req.method === 'POST' && path === '/dispatch-control') {
       return respond(res, 200, await authority.call('dispatchControl', [validateDispatchControl(await publicBody(req))], true));
@@ -278,6 +295,9 @@ export function createTransport(authority: AuthorityClient, supervisor: Supervis
       return;
     }
     if (path === '/capabilities') return respond(res, 200, await authority.call('capabilities', []));
+    if (path === '/ui-contributions' || path === '/ui-contributions/content') {
+      return uiContribution(res, url, path.endsWith('/content'));
+    }
     if (path === '/workbench') {
       const viewId = url.searchParams.get('viewId');
       const { eventItems, taskItems, recentChats, ...state } = await authority.call('workbench', [workbenchDevice, viewId ? issueId(viewId) : undefined]);
@@ -322,6 +342,37 @@ export function createTransport(authority: AuthorityClient, supervisor: Supervis
       return respond(res, 200, { ...data, nextCursor: steps ? nextCursor ?? undefined : nextCursor });
     }
     throw new ProtocolError('NOT_FOUND', 'Read endpoint is unavailable');
+  }
+
+  async function uiContribution(res: ServerResponse, url: URL, content: boolean): Promise<void> {
+    const query = url.searchParams;
+    const target = { slot: query.get('slot'), objectId: query.get('objectId'), version: query.get('version') };
+    guard(validateUiTarget(target), 'BAD_REQUEST', 'Invalid UI contribution target');
+    if (!content) {
+      const entries = await authority.call('uiContributions', [target]);
+      const items: UiMount[] = entries.map(({ extensionId, contributionId, generation, expiresAt }) => {
+        const key = { extensionId, contributionId, generation };
+        return { ...target, ...key, expiresAt, src: `${scope}/ui-contributions/content?${new URLSearchParams({ ...target, ...key })}` };
+      });
+      return respond(res, 200, { items });
+    }
+    const entry = { extensionId: query.get('extensionId') ?? '', contributionId: query.get('contributionId') ?? '',
+      generation: query.get('generation') ?? '' };
+    const [mount] = await authority.call('uiContributions', [target, entry]);
+    guard(mount, 'NOT_FOUND', 'UI contribution is unavailable');
+    let html: string;
+    try {
+      const pkg = await loadPackage(mount.digest, config.packages ?? {});
+      html = await readPackageText(pkg.directory, mount.file, 256 * 1024);
+    } catch {
+      throw new ProtocolError('UNAVAILABLE', 'UI contribution source is unavailable');
+    }
+    guard((await authority.call('uiContributions', [target, entry])).length, 'NOT_FOUND', 'UI contribution is unavailable');
+    res.writeHead(200, {
+      'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff',
+      'Content-Security-Policy': "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; frame-ancestors 'self'",
+      'Referrer-Policy': 'no-referrer',
+    }).end(html);
   }
 
   async function artifacts(req: IncomingMessage, res: ServerResponse, path: string, actor: string, epoch?: string): Promise<void> {

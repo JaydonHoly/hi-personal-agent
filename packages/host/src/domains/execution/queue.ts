@@ -94,7 +94,7 @@ export class WorkQueue {
         target: attempt.purpose === 'RECONCILE' && operation.target ? parse<ReplyRoute>(operation.target) : undefined } };
   }
 
-  claim(worker: WorkerIdentity, commandId: string, routes: Route[], connectors: string[], bashConnectors: string[],
+  claim(worker: WorkerIdentity, commandId: string, routes: Route[], connectors: (route: Route) => string[], bashConnectors: string[],
     maxConcurrent: number): WorkClaim | null {
     const acquire = () => {
       const now = Date.now();
@@ -128,7 +128,7 @@ export class WorkQueue {
             AND NOT EXISTS (${unmetDependencies})
           )) ORDER BY w.lane, w.wake_at, w.created_at, w.id LIMIT 1`,
         route.capability, route.major, maxLane, route.providerId, route.providerVersion, route.providerDigest, route.schemaId,
-        json(connectors), json(bashConnectors), now, now, paused, this.bash?.connectorId ?? null, json(this.bash?.targets ?? []));
+        json(connectors(route)), json(bashConnectors), now, now, paused, this.bash?.connectorId ?? null, json(this.bash?.targets ?? []));
         if (work && (!candidate || work.lane < candidate.work.lane ||
           work.lane === candidate.work.lane && work.wake_at < candidate.work.wake_at)) candidate = { work, route };
       }
@@ -192,6 +192,15 @@ export class WorkQueue {
   holdUnsent(work: WorkRow, reason: string, wakeAt?: number): void {
     this.db.run('UPDATE work_items SET tries=tries-1 WHERE workspace_id=:ws AND id=?', work.id);
     this.state(work, 'WAITING', { reason, wakeAt });
+  }
+
+  releaseUnsent(connectorId: string, workerId: string): void {
+    const items = this.db.all<WorkRow>(`SELECT w.* FROM work_items w
+      JOIN attempts a ON a.workspace_id=w.workspace_id AND a.id=w.attempt_id
+      LEFT JOIN operations o ON o.workspace_id=w.workspace_id AND o.work_id=w.id
+      WHERE w.workspace_id=:ws AND w.connector_id=? AND a.worker_id=? AND a.state='ACTIVE' AND a.purpose='EXECUTE'
+        AND (o.id IS NULL OR o.status='PREPARED')`, connectorId, workerId);
+    for (const work of items) this.holdUnsent(work, 'RETRY');
   }
 
   state(work: WorkRow, state: string, updates: { reason?: string; wakeAt?: number; checkpoint?: string; result?: unknown } = {}): void {

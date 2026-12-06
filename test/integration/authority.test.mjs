@@ -1,13 +1,59 @@
 import assert from 'node:assert/strict';
 import { createHash, createHmac, randomUUID } from 'node:crypto';
-import { appendFile, copyFile, readdir, readFile, writeFile } from 'node:fs/promises';
+import { appendFile, copyFile, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { eventually, fixture, lease } from '../fixtures/host.mjs';
 import { createHost, prepareRestoredWorkspace } from '../../packages/host/dist/index.js';
 import { Store } from '../../packages/host/dist/storage/store.js';
 import { createHostExecution, httpRunQuery, httpWorkTransport } from '../../packages/host/dist/transport/execution.js';
+import { Authority } from '../../packages/host/dist/storage/authority.js';
+
+test('reply context uses the input cutoff across a batch bound to the same scope', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'pa-context-'));
+  const workspaceId = randomUUID();
+  const ownerId = randomUUID();
+  const authority = new Authority({ directory, workspaceId, ownerId });
+  t.after(async () => { authority.close(); await rm(directory, { recursive: true, force: true }); });
+  const epoch = authority.header().epoch;
+  const business = (type, args) => authority.business({ commandId: randomUUID(), type, args }, epoch);
+  const task = business('task.create', { title: 'History', objective: 'Read the earlier input', inputRefs: [], constraints: [],
+    acceptance: { criteria: [], outputs: [], reviewRequired: false } });
+  const { task: { homeScopeId } } = authority.taskRuns(task.targetId, Number.MAX_SAFE_INTEGER, 1);
+  const id = 'fixture.history';
+  const digest = 'a'.repeat(64);
+  const installation = authority.extensionCommand(id, { commandId: randomUUID(), expectedVersion: '0', action: 'INSTALL', packageDigest: digest },
+    { digest, directory, manifest: { manifestVersion: 1, id, version: '1.0.0', runtime: 'process', protocol: [1], sdkRange: '1.0.0',
+      provides: [{ capability: 'agent.reply', major: 1, schema: 'agent.reply@1' }], requires: [],
+      permissions: ['work.claim', 'work.report', 'context.read'], limits: { maxConcurrent: 1, maxQueueItems: 8 },
+      contributes: { contextBindings: ['scope.history'] } } });
+  authority.extensionCommand(id, { commandId: randomUUID(), expectedVersion: installation.version, action: 'ENABLE' });
+  const instance = authority.start(id, digest);
+  authority.ready(id, instance.instanceId);
+  const worker = { kind: 'instance', id: instance.instanceId, generation: instance.generation };
+  const add = text => authority.input(ownerId, { inputId: randomUUID(), viewId: randomUUID(),
+    focus: { scopeId: homeScopeId, focusSeq: '0' }, target: null, text, refs: [] }, epoch);
+  const earlier = add('Earlier admitted input');
+  const current = add('Current admitted input');
+  const later = add('Later admitted input');
+  authority.tick();
+  const claim = () => authority.hostCall(worker, 'work.claim', { commandId: randomUUID() });
+  let second = claim();
+  for (let index = 0; index < 2 && second.work.inputId !== current.inputId; index++) {
+    authority.hostCall(worker, 'work.report', { ...lease(second), outcome: 'SUCCEEDED',
+      result: { text: 'Reply ' + second.work.inputId, artifactVersionIds: [] } });
+    second = claim();
+  }
+  assert.equal(second.work.inputId, current.inputId);
+  const { context: { memory } } = authority.contextForWorker(worker,
+    { attemptId: second.attemptId, leaseToken: second.leaseToken }, Date.now() + 1000);
+  assert.equal(memory.throughSeq, current.receivedSeq);
+  assert.ok(memory.items.some(item => item.recordId === earlier.inputId && BigInt(item.seq) > BigInt(current.receivedSeq)));
+  assert.ok(memory.items.some(item => item.recordId === current.inputId));
+  assert.ok(memory.items.every(item => item.recordId !== later.inputId));
+});
 
 test('owner commands and input commit survive restart, with replay and expiring device leases', async t => {
   const f = await fixture(t, { extensions: false, limits: { leaseMs: 300 } });
