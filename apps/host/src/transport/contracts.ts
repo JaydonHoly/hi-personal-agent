@@ -90,7 +90,7 @@ export const validatePublish = validate<{ commandId: string; artifactId?: string
 export const hostRequests = {
   'credential.read': validate(obj({ connectorId: id, credentialRef, attempt: reconciliation }, ['connectorId', 'credentialRef'])),
   'gateway.admit': bounded(validate(obj({ participantRef: string(512), sourceMessageKey: string(512), replyRoute: route, text: string(16_384), refs }))),
-  'gateway.authorizeDispatch': validate(dispatch),
+  'gateway.authorizeDispatch': validate(obj({ ...lease, operationId: id, connectorId: id }, [...Object.keys(lease), 'operationId'])),
   'gateway.reportDelivery': validate(obj({ ...command, operationId: id, dispatchGeneration: counter, receiptKey: string(512),
     evidence: deliveryEvidence, reconciliation }, ['commandId', 'operationId', 'dispatchGeneration', 'receiptKey', 'evidence'])),
   'gateway.checkpoint': validate(obj(checkpointKey)),

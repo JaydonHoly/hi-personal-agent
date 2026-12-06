@@ -10,8 +10,8 @@
     }
   },
   "scripts": {
-    "build": "tsc -p tsconfig.json",
-    "typecheck": "tsc -p tsconfig.json --noEmit"
+    "build": "pnpm -w build",
+    "typecheck": "pnpm -w typecheck"
   },
   "dependencies": {
     "@personal-agent/extension-sdk": "workspace:^",

@@ -60,6 +60,11 @@ test('live host persists signed webhook input, resumes its cursor, and sends to 
   for (let i = 0; i < 2; i += 1) {
     const work = await f.claim('channel-a', 'DELIVERY');
     const claim = deliveryClaim(work);
+    if (i === 0) {
+      assert.equal((await f.action('a', 'publish', { claim, wrongConnector: f.connectorB })).kind, 'not-permitted');
+      assert.equal((await f.operation(claim.operationId, 'PREPARED')).dispatchGeneration, '0');
+      assert.deepEqual(f.sent, []);
+    }
     notifications.set(claim.operationId, work.work.notificationId);
     const result = await f.action('a', 'publish', { claim });
     assert.equal(result.kind, 'evidence', JSON.stringify(result));
@@ -76,6 +81,27 @@ test('live host persists signed webhook input, resumes its cursor, and sends to 
   }
   assert.equal(await f.port('channel-a', 'work', 'claim', randomUUID()), null);
   assert.deepEqual((await f.runtime('/execution-status')).data.operations, []);
+});
+
+test('live host saves a shared page cursor only after the whole group is durable', hostOptions, async t => {
+  const f = await gatewayFixture(t);
+  await f.activate('fixture.channel-a');
+  const streamKey = 'shared-page-cursor';
+  const cursor = 'end-of-page';
+  f.pages.set(streamKey, [
+    { cursor, ...f.signed({ id: 'page-first', thread: 'thread', text: 'First on the page' }) },
+    { cursor, ...f.signed({ id: 'page-second', thread: 'thread', text: 'Second on the page' }) },
+  ]);
+  const partial = await f.action('a', 'poll', { streamKey, unavailableInput: 'page-second' });
+  assert.equal(partial[0].kind, 'committed');
+  assert.equal(partial[1].kind, 'unavailable');
+  const checkpoint = () => f.port('channel-a', 'gateway', 'checkpoint', { connectorId: f.connectorA, streamKey });
+  assert.equal(await checkpoint(), null);
+  const replay = await f.action('a', 'poll', { streamKey });
+  assert.deepEqual(replay[0], { ...partial[0], kind: 'duplicate' });
+  assert.equal(replay[1].kind, 'committed');
+  assert.equal((await checkpoint()).cursor, cursor);
+  assert.deepEqual(await f.action('a', 'poll', { streamKey }), []);
 });
 
 test('live host reconciles lost authorization and lost platform replies on the original operation', hostOptions, async (t) => {

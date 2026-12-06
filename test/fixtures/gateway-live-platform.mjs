@@ -53,7 +53,7 @@ export async function gatewayFixture(t, options) {
             break;
           case 'read': {
             const page = pages.get(input.streamKey) ?? [];
-            result = page.slice(input.cursor === null ? 0 : page.findIndex(item => item.cursor === input.cursor) + 1);
+            result = page.slice(input.cursor === null ? 0 : page.findLastIndex(item => item.cursor === input.cursor) + 1);
             break;
           }
           case 'send': {

@@ -330,7 +330,11 @@ export class Authority {
         checkConnector(request.connectorId);
         return this.events.advance(actor, request);
       }
-      case 'gateway.authorizeDispatch': return this.ops.gatewayDispatch(worker, input as DeliveryClaim);
+      case 'gateway.authorizeDispatch': {
+        const request = input as HostCalls['gateway.authorizeDispatch']['request'];
+        if (request.connectorId) checkConnector(request.connectorId);
+        return this.ops.gatewayDispatch(worker, request);
+      }
       case 'gateway.reportDelivery': {
         const request = input as DeliveryReport;
         return this.db.command(worker.id, request.commandId, [method, input], () => this.ops.deliveryReceipt(worker, request, connectors));

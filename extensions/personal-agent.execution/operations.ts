@@ -72,11 +72,13 @@ export class Operations {
     });
   }
 
-  dispatch(worker: WorkerIdentity, request: DeliveryClaim, gateway: boolean): OperationDispatch {
-    const requestDigest = digest([gateway ? 'gateway.authorizeDispatch' : 'work.authorizeDispatch', request]);
+  dispatch(worker: WorkerIdentity, request: DeliveryClaim & { connectorId?: string }, gateway: boolean): OperationDispatch {
+    const { connectorId, ...claim } = request;
+    const requestDigest = digest([gateway ? 'gateway.authorizeDispatch' : 'work.authorizeDispatch', claim]);
     const old = this.db.previous<{ operationId: string }>(worker.id, request.commandId, requestDigest);
     const operation = this.get(request.operationId);
     guard(Boolean(operation.notification_id) === gateway, 'FORBIDDEN', 'Wrong dispatch entry for this operation');
+    guard(connectorId === undefined || connectorId === operation.connector_id, 'FORBIDDEN', 'Dispatch belongs to another connector');
     const snapshot = {
       permitted: false, operationId: operation.id, status: operation.status, dispatchGeneration: String(operation.dispatch_generation),
     };
@@ -129,7 +131,7 @@ export class Operations {
     return { permitted: true, operationId: operation.id, dispatchGeneration: String(generation), status: 'DISPATCHED', params: parse(operation.params) };
   }
 
-  gatewayDispatch(worker: WorkerIdentity, request: DeliveryClaim): DispatchResult {
+  gatewayDispatch(worker: WorkerIdentity, request: DeliveryClaim & { connectorId?: string }): DispatchResult {
     const result = this.dispatch(worker, request, true);
     return result.permitted
       ? { kind: 'permitted', permit: { ...(result.params as Pick<DeliveryPermit, 'target' | 'payload'>),

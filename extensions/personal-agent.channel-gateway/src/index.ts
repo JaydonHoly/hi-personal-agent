@@ -23,7 +23,7 @@ export function bindChannelGateway(
   const { gateway: host } = context.host;
   const gateway = createGateway({
     admit: (input, signal) => host.admit(input, signal),
-    authorizeDispatch: (claim, signal) => host.authorizeDispatch(claim, signal),
+    authorizeDispatch: (claim, signal) => host.authorizeDispatch({ ...claim, connectorId }, signal),
     send(permit, signal) {
       if (permit.target.connectorId !== connectorId) {
         return Promise.resolve({ kind: 'not-sent', code: 'WRONG_CONNECTOR', retryable: false });
@@ -66,8 +66,11 @@ export function bindChannelGateway(
       let checkpoint = await host.checkpoint(key, signal);
       if (signal.aborted) return [];
       const page = await source.read(checkpoint?.cursor ?? null, signal);
+      const lastIndexByCursor = new Map(page.map((item, index) => [item.cursor, index]));
       const results: IntakeResult[] = [];
-      for (const item of page) {
+      let prefixEnd = 0;
+      for (const [index, item] of page.entries()) {
+        prefixEnd = Math.max(prefixEnd, lastIndexByCursor.get(item.cursor)!);
         if (signal.aborted) break;
         if ('input' in item) {
           const result = await admit(item.input, signal);
@@ -78,6 +81,7 @@ export function bindChannelGateway(
           }
         }
         if (signal.aborted) break;
+        if (index < prefixEnd) continue;
         const expectedVersion = checkpoint?.version ?? '0';
         const cursor = item.cursor;
         checkpoint = await host.advanceCheckpoint({

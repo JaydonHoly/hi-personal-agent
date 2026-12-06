@@ -62,9 +62,9 @@ function report(host, result, reconciliation) {
 
 function gatewayActions(context, webhookSecret) {
   const { host, signal } = context;
-  const bind = (overrides) => bindChannelGateway({ ...context, host: { ...host,
+  const bind = (overrides, connectorId = config.connectorId) => bindChannelGateway({ ...context, host: { ...host,
     gateway: { ...host.gateway, ...overrides },
-  } }, config.connectorId, send);
+  } }, connectorId, send);
   const gateway = bind();
   const lostPermitGateway = bind({
     authorizeDispatch: (claim, signal) => loseHostResponse(host.gateway.authorizeDispatch, claim, signal),
@@ -84,8 +84,12 @@ function gatewayActions(context, webhookSecret) {
       return (raw.dropAdmission ? lostAdmissionGateway : gateway).receive(input,
         signal => platform('ack', { id: input.sourceMessageKey }, signal));
     },
-    poll({ streamKey, stopBeforeCursor }) {
-      const polling = stopBeforeCursor === undefined ? gateway : bind({
+    poll({ streamKey, stopBeforeCursor, unavailableInput }) {
+      const polling = stopBeforeCursor === undefined && unavailableInput === undefined ? gateway : bind({
+        admit(input, signal) {
+          if (input.sourceMessageKey === unavailableInput) return Promise.resolve({ kind: 'unavailable' });
+          return host.gateway.admit(input, signal);
+        },
         advanceCheckpoint(update, signal) {
           if (update.cursor === stopBeforeCursor) throw Error('Checkpoint interrupted before commit');
           return host.gateway.advanceCheckpoint(update, signal);
@@ -115,8 +119,9 @@ function gatewayActions(context, webhookSecret) {
       return { ...sample, result: await admitFeed(sample) };
     },
     feedReplay: admitFeed,
-    async publish({ claim, dropPermit }) {
-      const result = await (dropPermit ? lostPermitGateway : gateway).publish(claim);
+    async publish({ claim, dropPermit, wrongConnector }) {
+      const binding = wrongConnector ? bind({}, wrongConnector) : dropPermit ? lostPermitGateway : gateway;
+      const result = await binding.publish(claim);
       if (result.kind === 'evidence') await report(host, result);
       return result;
     },

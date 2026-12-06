@@ -121,7 +121,7 @@ export type PlanResult = { steps: {
 export interface HostCalls {
   'credential.read': { request: CredentialRequest; response: { apiKey: string } };
   'gateway.admit': { request: VerifiedInput; response: IntakeResult };
-  'gateway.authorizeDispatch': { request: DeliveryClaim; response: DispatchResult };
+  'gateway.authorizeDispatch': { request: DeliveryClaim & { connectorId?: string }; response: DispatchResult };
   'gateway.reportDelivery': { request: DeliveryReport; response: { status: string } };
   'gateway.checkpoint': { request: CheckpointKey; response: Checkpoint | null };
   'gateway.advanceCheckpoint': { request: AdvanceCheckpoint; response: Checkpoint };
