@@ -1,6 +1,6 @@
 # Personal Agent API 合同
 
-本文件定义宿主提供的外部传输合同。所有业务路径相对于 `/api/v1/workspaces/{workspaceId}`。浏览器工作台从宿主直接使用 API 和 SSE。可选外部渠道网关通过[统一扩展协议](extensions.md)接入同一受理和变更流。宿主也提供健康和扩展管理入口。数据归属见[架构](../architecture.md)，前置条件见[状态机](state-machines.md)。
+本文件定义宿主提供的外部传输合同。工作空间内的业务路径相对于 `/api/v1/workspaces/{workspaceId}`。浏览器工作台从宿主直接使用 API 和 SSE。可选外部渠道网关通过[统一扩展协议](extensions.md)接入同一受理和变更流。宿主也提供健康和扩展管理入口。数据归属见[架构](../architecture.md)，前置条件见[状态机](state-machines.md)。
 
 业务 SDK 的公开接口独立于工作区 API。已有 MCP 服务通过[独立 SDK 与 MCP 接入合同](sdk.md)接入。外部作业身份和回执由 MCP 连接器映射到本 API 的操作与任务状态。
 
@@ -25,6 +25,21 @@
 | `410` | `CURSOR_GONE`，变更游标已超出保留范围。通过工作台快照恢复。 |
 | `422` | `UNSUPPORTED_CAPABILITY` 或 `INVALID_TRANSITION`，语义明确但能力或状态不允许。 |
 | `429`、`503` | `RATE_LIMITED`、`UNAVAILABLE`，入口暂不可受理。按 `retryAfterMs` 和相同命令身份重试。已接受后的调度排队通过对象状态报告。 |
+
+## 工作空间管理的目标接口
+
+`GET /api/v1/workspaces?cursor=...` 返回 `{ items, nextCursor }`。列表项含 `workspaceId`、`title`、`state`、`version` 和 `isDefault`。`state` 为 `ACTIVE`、`ARCHIVING` 或 `ARCHIVED`。归档空间仍可查询。已受理的清理通过列表项的 `pendingAction: 'PURGE'` 显示，清理完成后移除该项。
+
+`POST /api/v1/workspaces` 接收 `{ commandId, title }`。宿主校验创建权限。成功返回可用空间的列表项，相同命令沿用原空间身份。默认空间切换和生命周期变更使用该空间的 `POST /commands`。
+
+生命周期命令的状态和拒绝条件见[工作空间合同](storage.md)。归档期间的新业务提交返回 `409 STATE_CONFLICT`。客户端保留原未受理输入的身份。已有业务请求的重试仍可读取原受理结果。宿主管理、原操作回执和核对使用各自的既有权限。清理受理后空间业务数据停止访问。重复提交清理命令从系统登记取得已确认处置。
+
+工作空间管理命令沿用下文的命令封套。
+
+| 管理命令 | 寻址和 `args` | 语义 |
+| --- | --- | --- |
+| `workspace.rename`、`workspace.setDefault` | 空间取自路径，带 `expectedVersion`，`args={ title }` 或 `{}` | 修改名称，或选定可用空间为当前主体的默认空间。 |
+| `workspace.archive`、`workspace.restore`、`workspace.purge` | 空间取自路径，带 `expectedVersion`，`args={}` | 归档冻结新业务，恢复重用原空间。永久删除在确认和资格核验后持久受理清理。 |
 
 ## 用户请求与控制
 
@@ -152,7 +167,7 @@
 
 定时轮询由常驻服务登记 `pollId` 和领取期限。向内部来源接入用例提交 `{ subscriptionId, pollId, sourceCursorBefore, sourceCursorAfter, observations }`。核对当前领取及期望旧游标，只在整页提交后推进。重复命中按 `(subscriptionId, eventId)` 返回同一办理关联。
 
-适配器返回 `{ outcome, externalRef?, receiptKey?, externalSequence?, evidenceRef?, nextCheckAt? }`。`outcome` 为 `SUCCEEDED`、`FAILED`、`WAITING_EXTERNAL`、`UNKNOWN` 或 `UNSUPPORTED`。是否可重试由运行端根据外部效果证据、幂等能力、参数摘要、当前授权和预算共同决定。模型适配器另提供流式片段、结束信号和已观察到的取消结果。
+适配器返回 `{ outcome, externalRef?, receiptKey?, externalSequence?, evidenceRef?, nextCheckAt? }`。`outcome` 为 `SUCCEEDED`、`FAILED`、`WAITING_EXTERNAL`、`UNKNOWN` 或 `UNSUPPORTED`。`outcome` 表示观察到的处理结果。外部效果通过对应回执的 `effect` 及证据确定。重试和故障处置使用[执行合同](state-machines.md)。模型适配器另提供流式片段、结束信号和已观察到的取消结果。
 
 ### 上传和发布
 

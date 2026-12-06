@@ -18,6 +18,8 @@ flowchart LR
     B["外部消息渠道"] <-->|渠道协议| G["可选渠道网关"]
     G <-->|同一受理合同| H
     M["安装与诊断入口"] --> H
+    H -->|空间创建、授权与管理| A["系统登记与空间生命周期"]
+    A -->|归档冻结新业务；保留原操作核对| D
     H -->|可信短事务| D["会话、事件、任务、执行<br/>授权规则与产物扩展"]
     D -->|各自记录| S["权威存储与变更流"]
     H <-->|统一协议与领取| W["Agent、模型、工具与渠道扩展"]
@@ -28,7 +30,7 @@ flowchart LR
 | 代码目录 | 权威状态与对外职责 |
 | --- | --- |
 | `apps/workbench/src` | 浏览器壳、设备导航状态、快照、变更游标和界面贡献挂载。 |
-| `apps/host/src/runtime`、`transport`、`storage` | 统一 HTTP 与 SSE 入口、扩展生命周期、认证授权、事务协调、调度、工作区序号、在线焦点和备份。 |
+| `apps/host/src/runtime`、`transport`、`storage` | 统一 HTTP 与 SSE 入口、工作区与扩展生命周期、认证授权、事务协调、调度、工作区序号、在线焦点和备份。 |
 | `packages/protocol`、`packages/extension-sdk` | Personal Agent 宿主的消息封套、生命周期及受控服务端口。 |
 | `packages/agent-sdk`、`packages/execution-sdk`、`packages/client-sdk`、`packages/gateway-sdk` | 独立可发布的业务能力。外部系统注入自己的端口，宿主适配层注入工作区端口。见 [SDK 合同](specs/sdk.md)。 |
 | `extensions/personal-agent.sessions` | 普通会话、原文、范围、时间轴引用、回合和发布片段。按有效归属提供上下文。 |
@@ -94,8 +96,11 @@ flowchart TD
     GRANT -->|外部写入| FREEZE["事务：固定操作参数和派发授权"]
     GRANT -->|查询或计算| IO["模型、工具、设备调用"]
     FREEZE --> IO
-    IO -->|有证据| IN
-    IO -->|超时或结果未知| REVIEW["保存待核对 · 按原身份查询"]
+    IO -->|有效回执或已核验结果| IN
+    IO -->|确认未派发或可安全重试的读取故障| RETRY["按预算记录等待及唤醒条件"]
+    IO -->|外部效果未知| REVIEW["保存待核对 · 按原身份查询"]
+    IO -->|部分生效或产物缺失| IN
+    RETRY --> TX
     REVIEW --> READY
 ```
 
@@ -135,7 +140,7 @@ flowchart TD
 
 | 表 | 字段 | 关键约束 |
 | --- | --- | --- |
-| `workspaces` | `id`, `owner_id`, `stream_epoch`, `next_seq`, `min_replay_seq`, `archive_after_ms`, `created_at` | 工作区有唯一权威提交者。`stream_epoch` 在恢复较早备份时换新，游标不能跨此边界重放。 |
+| `workspaces` | `id`, `owner_id`, `title`, `state`, `version`, `stream_epoch`, `next_seq`, `min_replay_seq`, `archive_after_ms`, `created_at` | 工作区有唯一权威提交者。空闲资源回收与 `state` 独立。`archive_after_ms` 是空间内的任务归档期限。`stream_epoch` 在恢复较早备份时换新。见[工作空间合同](specs/storage.md)。 |
 | `devices` | `id`, `principal_id`, `kind`, `capabilities`, `revoked_at?` | `kind` 为 `client` 或 `worker`。绑定后按主体签发凭据。 |
 | `scopes` | `id`, `kind`, `title`, `last_activity_seq`, `deleted_at?` | `kind` 为 `chat`、`event`、`task`。普通会话以此表为其对象。 |
 | `client_views` | `id`, `device_id`, `focus_scope_id?`, `focus_seq`, `expires_at` | 一个视图对应一个编辑窗口。焦点序号递增。在线状态由服务计算。 |
