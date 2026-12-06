@@ -81,7 +81,13 @@ export class Outbox<Board, Page, Delta> {
     this.reserved.clear();
     const { signal, scope } = context;
     for (const [key, entry] of this.entries) {
-      if (!entry.running && !sameAuthorization(entry.request.scope, scope)) this.forget(key, entry);
+      if (!sameAuthorization(entry.request.scope, scope)) {
+        if (!entry.running) this.forget(key, entry);
+      } else if (!entry.terminal) {
+        entry.eligible = true;
+        delete entry.statusOnly;
+        delete entry.recheck;
+      }
     }
     for (const [key, entry] of this.finished) {
       if (sameAuthorization(entry.request.scope, scope)) continue;

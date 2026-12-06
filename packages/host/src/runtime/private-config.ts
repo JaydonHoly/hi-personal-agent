@@ -3,10 +3,11 @@ import { createHmac, randomUUID } from 'node:crypto';
 import { chmod, lstat, mkdir, open, readFile, rename, unlink } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
-import { uuidPattern } from '@personal-agent/protocol';
+import { ProtocolError, uuidPattern } from '@personal-agent/protocol';
+import { normalizeBaseURL } from '@personal-agent/builtin/agent-adapter';
 import { guard } from '../storage/store.js';
 import { acquireWriter } from '../storage/writer-lock.js';
-import type { CredentialConfig, HostConfig } from './model.js';
+import { agentProvider, type CredentialConfig, type HostConfig, type WorkspaceConfig } from './model.js';
 
 const exec = promisify(execFile);
 const refPattern = /^[a-zA-Z0-9_.-]{1,100}$/;
@@ -45,14 +46,22 @@ async function protect(path: string, directory: boolean): Promise<void> {
 }
 
 export type CredentialBinding = Omit<CredentialConfig, 'apiKey'>;
+type StoredConfig = Omit<HostConfig, 'dataDirectory'>;
+type ModelWrite = { baseURL: string; name: string; apiKey?: string; expectedRevision: string };
+
+const declaration = (config: StoredConfig, workspaceId: string): WorkspaceConfig =>
+  config.workspaceId === workspaceId ? config : config.workspaces![workspaceId];
 
 export class PrivateConfig {
   private updates: Promise<unknown> = Promise.resolve();
-  private credentials: Record<string, CredentialConfig>;
+  private stored: StoredConfig;
+  private readonly credentials: Record<string, CredentialConfig>;
   private readonly issuedKeys = new Set<string>();
 
   constructor(private readonly config: HostConfig) {
-    this.credentials = { ...config.credentials };
+    const { dataDirectory: _directory, ...stored } = config;
+    this.stored = stored;
+    this.credentials = { ...stored.credentials };
     this.validateSeparation(this.credentials);
     for (const [ref, credential] of Object.entries(this.credentials)) {
       this.validate(ref, credential);
@@ -107,6 +116,76 @@ export class PrivateConfig {
     });
   }
 
+  private model(config: StoredConfig, workspaceId: string, legacyRef?: string) {
+    const current = declaration(config, workspaceId);
+    const ref = current.modelCredentialRef ?? legacyRef;
+    const credential = ref ? config.credentials?.[ref] : undefined;
+    return {
+      current, ref, model: current.agent?.model,
+      key: credential?.workspaceId === workspaceId && credential.connectorId === current.modelConnectorId &&
+        credential.extensionId === agentProvider ? credential.apiKey : undefined,
+    };
+  }
+
+  private modelRevision(saved: ReturnType<PrivateConfig['model']>) {
+    return createHmac('sha256', this.config.adminToken).update(JSON.stringify([
+      saved.model, saved.current.modelConnectorId, saved.ref, saved.key,
+      saved.current.providers?.['agent.reply@1'],
+    ])).digest('hex');
+  }
+
+  modelStatus(workspaceId: string, legacyRef?: string, externalAgent = false) {
+    const saved = this.model(this.stored, workspaceId, legacyRef);
+    const active = declaration(this.config, workspaceId);
+    const provider = saved.current.providers?.['agent.reply@1'];
+    return { baseURL: saved.model?.baseURL ?? '', name: saved.model?.name ?? '', hasApiKey: Boolean(saved.key),
+      managedExternally: externalAgent || Boolean(provider && provider !== agentProvider),
+      revision: this.modelRevision(saved),
+      restartRequired: JSON.stringify([saved.model, saved.current.modelConnectorId, saved.ref]) !==
+        JSON.stringify([active.agent?.model, active.modelConnectorId, active.modelCredentialRef ?? legacyRef]) };
+  }
+
+  async putModel(workspaceId: string, legacyRef: string | undefined, input: ModelWrite, externalAgent: boolean) {
+    const name = input.name.trim();
+    let baseURL: string;
+    try { baseURL = normalizeBaseURL(input.baseURL); }
+    catch { throw new ProtocolError('BAD_REQUEST', 'Model base URL must be HTTP(S) without credentials, a query or fragment'); }
+    const key = input.apiKey?.trim();
+    guard(baseURL.length <= 2048, 'BAD_REQUEST', 'The normalized model URL exceeds 2048 characters');
+    guard(name, 'BAD_REQUEST', 'Model name is required');
+    if (input.apiKey !== undefined) guard(key && /^[!-~]{12,4096}$/.test(key), 'BAD_REQUEST', 'Model API key is invalid');
+    guard(!key || ![this.config.adminToken, this.config.sessionToken, this.config.csrfToken].includes(key),
+      'BAD_REQUEST', 'The model API key must differ from Host credentials');
+    this.checkPublic({ baseURL, name });
+    guard(!key || (!name.includes(key) && !baseURL.includes(key)), 'BAD_REQUEST', 'Enter the API key in the credential field only');
+    await this.update(latest => {
+      const saved = this.model(latest, workspaceId, legacyRef);
+      const revision = this.modelRevision(saved);
+      guard(input.expectedRevision === revision, 'STATE_CONFLICT', 'Model settings changed. Reload before saving.', revision);
+      const provider = saved.current.providers?.['agent.reply@1'];
+      guard(!externalAgent && (!provider || provider === agentProvider), 'STATE_CONFLICT', 'An external extension manages this workspace model');
+      const previousURL = saved.model && normalizeBaseURL(saved.model.baseURL);
+      const sameOrigin = previousURL && new URL(previousURL).origin === new URL(baseURL).origin;
+      const apiKey = key ?? (sameOrigin ? saved.key : undefined);
+      guard(apiKey && /^[!-~]{12,4096}$/.test(apiKey), 'BAD_REQUEST', 'Enter an API key for this model endpoint');
+      if (saved.current.modelConnectorId && saved.ref && previousURL === baseURL && saved.model?.name === name && apiKey === saved.key) return latest;
+      const active = declaration(this.config, workspaceId);
+      const activeRef = active.modelCredentialRef ?? legacyRef;
+      const connectorId = randomUUID();
+      const ref = 'agent-model.' + workspaceId + '.' + connectorId;
+      const credentials = { ...latest.credentials };
+      const credential = { apiKey, workspaceId, connectorId, extensionId: agentProvider };
+      this.validate(ref, credential);
+      if (saved.current.modelCredentialRef && saved.current.modelCredentialRef !== activeRef) delete credentials[saved.current.modelCredentialRef];
+      credentials[ref] = credential;
+      const settings = { modelConnectorId: connectorId, modelCredentialRef: ref,
+        agent: { ...saved.current.agent, model: { baseURL, name } } };
+      return workspaceId === latest.workspaceId ? { ...latest, ...settings, credentials } :
+        { ...latest, workspaces: { ...latest.workspaces, [workspaceId]: { ...saved.current, ...settings } }, credentials };
+    });
+    return this.modelStatus(workspaceId, legacyRef, externalAgent);
+  }
+
   pairCode(workspaceId: string, commandId: string): string {
     return createHmac('sha256', this.config.adminToken).update(`device-pair\0${workspaceId}\0${commandId}`).digest('base64url');
   }
@@ -128,43 +207,60 @@ export class PrivateConfig {
     }
   }
 
-  put(workspaceId: string, ref: string, input: Omit<CredentialConfig, 'workspaceId'>) {
+  async put(workspaceId: string, ref: string, input: Omit<CredentialConfig, 'workspaceId'>) {
+    const credential = { ...input, workspaceId };
+    this.validate(ref, credential);
+    await this.update(latest => {
+      const credentials = { ...latest.credentials };
+      this.checkBinding(credentials, ref, credential);
+      credentials[ref] = credential;
+      return { ...latest, credentials };
+    });
+    this.credentials[ref] = credential;
+    return { credentialRef: ref, state: 'CONFIGURED' };
+  }
+
+  private checkBinding(credentials: Record<string, CredentialConfig>, ref: string, input: CredentialConfig) {
+    const previous = Object.hasOwn(credentials, ref) ? credentials[ref] : undefined;
+    guard(!previous || (previous.workspaceId === input.workspaceId && previous.connectorId === input.connectorId &&
+      previous.extensionId === input.extensionId), 'STATE_CONFLICT', 'Credential binding is already fixed');
+  }
+
+  private update(apply: (config: StoredConfig) => StoredConfig) {
     const next = this.updates.then(async () => {
-      const credential = { ...input, workspaceId };
-      this.validate(ref, credential);
-      const { dataDirectory: directory, ...system } = this.config;
+      const directory = this.config.dataDirectory;
       await mkdir(directory, { recursive: true, mode: 0o700 });
       await protect(directory, true);
       const target = join(directory, 'config.json');
       const temporary = target + '.' + randomUUID();
       const release = acquireWriter(directory);
       try {
-        let latest = this.credentials;
+        let latest = this.stored;
         const previousFile = await lstat(target).catch(error => {
           if (error.code !== 'ENOENT') throw error;
         });
         if (previousFile) {
           guard(previousFile.isFile(), 'FORBIDDEN', 'Private configuration must be a regular file');
           try {
-            const persisted = JSON.parse(await readFile(target, 'utf8')) as HostConfig;
+            const { dataDirectory: _directory, ...persisted } = JSON.parse(await readFile(target, 'utf8')) as HostConfig;
             guard(persisted.workspaceId === this.config.workspaceId && persisted.ownerId === this.config.ownerId,
               'FORBIDDEN', 'Private configuration belongs to a different owner');
-            latest = persisted.credentials ?? {};
+            latest = persisted;
           } catch {
             guard(false, 'UNAVAILABLE', 'Cannot update the current private configuration');
           }
         }
-        const previous = Object.hasOwn(latest, ref) ? latest[ref] : undefined;
-        guard(!previous || (previous.workspaceId === workspaceId && previous.connectorId === input.connectorId &&
-          previous.extensionId === input.extensionId), 'STATE_CONFLICT', 'Credential binding is already fixed');
-        const credentials = { ...latest, [ref]: credential };
+        this.stored = latest;
+        for (const credential of Object.values(latest.credentials ?? {})) this.issuedKeys.add(credential.apiKey);
+        const updated = apply(latest);
+        const credentials = updated.credentials ?? {};
         this.validateSeparation(credentials);
         const empty = await open(temporary, 'wx', 0o600);
         await empty.close();
         await protect(temporary, false);
         const file = await open(temporary, 'w', 0o600);
         try {
-          await file.writeFile(JSON.stringify({ ...system, credentials }, null, 2) + '\n', 'utf8');
+          await file.writeFile(JSON.stringify(updated, null, 2) + '\n', 'utf8');
           await file.sync();
         } finally { await file.close(); }
         await rename(temporary, target);
@@ -172,12 +268,11 @@ export class PrivateConfig {
           const handle = await open(directory, 'r');
           try { await handle.sync(); } finally { await handle.close(); }
         }
-        this.credentials = credentials;
-        for (const updated of Object.values(credentials)) this.issuedKeys.add(updated.apiKey);
+        this.stored = updated;
+        for (const credential of Object.values(credentials)) this.issuedKeys.add(credential.apiKey);
       } finally {
         try { await unlink(temporary).catch(() => {}); } finally { release(); }
       }
-      return { credentialRef: ref, state: 'CONFIGURED' };
     });
     this.updates = next.catch(() => {});
     return next;

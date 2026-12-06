@@ -6,7 +6,7 @@ import type { WorkQueue, WorkRow } from '../execution/queue.js';
 import type { Sessions } from '../sessions/index.js';
 
 type Revision = { objective: string; inputRefs: readonly Ref[]; constraints: string[]; acceptance: Acceptance; sourceInputId?: string };
-type Task = { id: string; title: string; home_scope_id: string; origin: string; current_revision_no: number;
+type Task = { id: string; title: string; home_scope_id: string; origin: string; origin_event_id: string | null; current_revision_no: number;
   current_run_id: string; status: string; version: number; completed_at: number | null; archived_at: number | null };
 type Run = { id: string; task_id: string; revision_no: number; mode: string; status: string; plan_digest: string | null };
 const terminal = new Set(['COMPLETED', 'CANCELLED', 'FAILED']);
@@ -41,12 +41,12 @@ export class Tasks {
     const id = randomUUID();
     const runId = randomUUID();
     const scopeId = this.sessions.createScope('task', request.title);
-    if (request.relatedEventId) this.sessions.validateRefs([{ kind: 'event', id: request.relatedEventId }]);
+    const relatedEventScopeId = this.eventScope(request.relatedEventId);
     this.db.run(`INSERT INTO tasks VALUES(:ws, ?, ?, 'USER', ?, ?, 1, ?, 1, 'QUEUED', NULL, NULL)`,
       id, scopeId, request.relatedEventId ?? null, request.title, runId);
     this.saveRevision(id, 1, request);
     this.start(id, scopeId, runId, 1, request);
-    return { targetId: id, version: '1', changeSeq: this.changed(this.get(id)) };
+    return { targetId: id, version: '1', changeSeq: this.changed(this.get(id), relatedEventScopeId) };
   }
 
   private start(taskId: string, scopeId: string, runId: string, revisionNo: number, revision: Revision): void {
@@ -266,11 +266,18 @@ export class Tasks {
     }
     this.db.run('UPDATE tasks SET version=version+1 WHERE workspace_id=:ws AND id=?', id);
     const next = this.get(id);
-    return { targetId: id, version: String(next.version), changeSeq: this.changed(next) };
+    return { targetId: id, version: String(next.version),
+      changeSeq: this.changed(next, action === 'rename' ? this.eventScope(task.origin_event_id ?? undefined) : undefined) };
   }
 
-  private changed(task: Task): string {
+  private eventScope(id?: string) {
+    return id ? must(this.db.get<{ scopeId: string }>(
+      'SELECT scope_id AS scopeId FROM events WHERE workspace_id=:ws AND id=?', id)).scopeId : undefined;
+  }
+
+  private changed(task: Task, relatedEventScopeId?: string): string {
     return this.db.change('task.changed', task.id, { status: task.status, currentRunId: task.current_run_id,
-      archivedAt: task.archived_at ? iso(task.archived_at) : null }, task.home_scope_id, String(task.version));
+      archivedAt: task.archived_at ? iso(task.archived_at) : null,
+      ...(relatedEventScopeId && { relatedEventScopeId }) }, task.home_scope_id, String(task.version));
   }
 }

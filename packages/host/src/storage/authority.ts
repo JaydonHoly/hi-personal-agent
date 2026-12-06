@@ -20,10 +20,14 @@ import { Registry, type ExtensionCommand } from '../runtime/registry.js';
 import { commandArgs, outcomeContracts, validateIngress } from '../transport/contracts.js';
 import { digest, guard, iso, json, must, parse, Store } from './store.js';
 
-export type AuthorityConfig = Pick<HostConfig, 'workspaceId' | 'ownerId' | 'channels' | 'providers' | 'limits' | 'modelConnectorId' | 'agent'> & { directory: string };
+export type AuthorityConfig = Pick<HostConfig, 'workspaceId' | 'ownerId' | 'channels' | 'providers' | 'limits' | 'modelConnectorId' | 'agent'> & {
+  directory: string;
+  modelBinding?: CredentialBinding & { ref: string };
+};
 export type Collection = 'events' | 'tasks' | 'chats';
 export type ListKey = { seq: string; id: string };
 export const maxListKey: ListKey = { seq: '9223372036854775807', id: '~' };
+const agentCapabilities = ['agent.resolve', 'agent.reply'];
 
 export class Authority {
   private readonly db: Store;
@@ -52,6 +56,13 @@ export class Authority {
     this.events = new Events(this.db, this.sessions);
     this.tasks = new Tasks(this.db, this.queue, this.sessions, work => this.ops.cancelTurnTool(work));
     this.registry = new Registry(this.db, config);
+    if (config.modelBinding) {
+      const external = this.externalAgentCapabilities();
+      config.providers = { ...config.providers };
+      for (const capability of agentCapabilities) {
+        if (!external.has(capability)) config.providers[capability + '@1'] ??= agentProvider;
+      }
+    }
     this.contributions = new Contributions(this.db, this.registry);
     this.queue.onLoss = (work, canResume, now) => this.ops.loss(work, canResume, now);
     this.queue.onState = (work, state) => {
@@ -72,6 +83,16 @@ export class Authority {
       'CONNECTOR_CONFLICT', 'A channel or Bash connector ID is already registered for MCP');
       while (this.db.transaction(() => this.ops.recoverPartial(16, runId => this.tasks.recoverTurnTool(runId))) === 16) {}
       this.db.transaction(() => {
+        const binding = config.modelBinding;
+        if (binding) {
+          const connector = this.modelConnector();
+          guard(!reservedConnectors.includes(binding.connectorId) && (!connector || connector.kind === 'model'),
+            'CONNECTOR_CONFLICT', 'The configured model connection belongs to another capability');
+          if (connector?.credentialRef !== binding.ref) this.putConnector({
+            ...(connector && { targetId: binding.connectorId, expectedVersion: connector.version }),
+            args: { kind: 'model', settings: connector ? parse(connector.settings) : {}, credentialRef: binding.ref },
+          }, binding);
+        }
         const oldWorkers = new Set(this.registry.bootRecovery());
         for (const { worker_id } of this.db.all<{ worker_id: string }>("SELECT DISTINCT worker_id FROM attempts WHERE workspace_id=:ws AND state='ACTIVE'")) {
           oldWorkers.add(worker_id);
@@ -200,7 +221,14 @@ export class Authority {
       return this.devices.register(args as Parameters<Devices['register']>[0], pairCodeHash);
     }
     if (type === 'grant.put') return this.access.put(command.targetId, expectedVersion, args as Parameters<Access['put']>[2]);
-    if (type === 'connector.put') return this.putConnector(command, binding);
+    if (type === 'connector.put') {
+      const currentModel = this.config.modelBinding;
+      if (currentModel && (command.targetId ?? binding?.connectorId) === currentModel.connectorId) {
+        guard(args.kind === 'model' && (!args.credentialRef || args.credentialRef === currentModel.ref),
+          'STATE_CONFLICT', 'Use model settings to change the managed model connection');
+      }
+      return this.putConnector(command, binding);
+    }
     const targetId = command.targetId;
     guard(targetId, 'BAD_REQUEST', 'Command requires a targetId');
     if (type === 'input.resolve' || type === 'input.link') {
@@ -238,7 +266,7 @@ export class Authority {
     }
   }
 
-  private putConnector(command: BusinessCommand, binding?: CredentialBinding) {
+  private putConnector(command: Pick<BusinessCommand, 'args' | 'targetId' | 'expectedVersion'>, binding?: CredentialBinding) {
     const { kind, settings, credentialRef } = command.args as { kind: string; settings: Record<string, unknown>; credentialRef?: string };
     const pending: unknown[] = [settings];
     while (pending.length) {
@@ -307,11 +335,29 @@ export class Authority {
 
   agentCredential(worker: WorkerIdentity, lease: LeaseRef) {
     const turn = this.agentTurn(worker, lease);
-    const connectorId = must(turn.credential_connector_id);
+    const connectorId = must(turn.credential_connector_id ?? this.config.modelConnectorId);
+    guard(!this.config.modelBinding || connectorId === this.config.modelConnectorId, 'MODEL_CONFIGURATION_CHANGED',
+      'This reply belongs to a previous model configuration');
     const connector = this.db.get<{ credential_ref: string | null }>(
       'SELECT credential_ref FROM connectors WHERE workspace_id=:ws AND id=?', connectorId);
     guard(connector?.credential_ref, 'FORBIDDEN', 'Model credential is not registered with the connector');
     return { connectorId, credentialRef: connector.credential_ref };
+  }
+
+  modelConnector() {
+    const id = this.config.modelConnectorId;
+    if (!id) return;
+    return this.db.get<{ kind: string; version: string; settings: string; credentialRef: string | null }>(
+      'SELECT kind, CAST(version AS TEXT) AS version, settings, credential_ref AS credentialRef FROM connectors WHERE workspace_id=:ws AND id=?', id);
+  }
+
+  externalAgentConfigured() {
+    return this.externalAgentCapabilities().size > 0;
+  }
+
+  private externalAgentCapabilities() {
+    return new Set(this.registry.list().filter(extension => extension.desiredEnabled).flatMap(extension =>
+      extension.manifest.provides.filter(item => item.major === 1 && agentCapabilities.includes(item.capability)).map(item => item.capability)));
   }
 
   agentTool(worker: WorkerIdentity, lease: LeaseRef, call: ToolCall) {
@@ -363,7 +409,7 @@ export class Authority {
         maxConcurrent = 1;
         connectors = [];
         if (method === 'work.claim') {
-          for (const capability of ['agent.resolve', 'agent.reply']) {
+          for (const capability of agentCapabilities) {
             if (this.config.providers?.[`${capability}@1`] === agentProvider) {
               routes.push({ capability, major: 1, providerId: agentProvider, providerVersion: '1',
                 providerDigest: 'builtin-agent', bindingGeneration: '1', schemaId: '' });
@@ -615,10 +661,12 @@ export class Authority {
 
   collection(collection: Collection, key: ListKey, limit: number, filter?: string, search?: string) {
     const kind = { events: 'event', tasks: 'task', chats: 'chat' }[collection];
-    const rows = this.db.all<{ sortId: string; sortSeq: string; title: string; version: string | null; archivedAt: number | null }>(
+    const rows = this.db.all<{ sortId: string; sortSeq: string; title: string; version: string | null; archivedAt: number | null;
+      sourceId: string | null }>(
       `SELECT s.id AS sortId, CAST(s.last_activity_seq AS TEXT) AS sortSeq, COALESCE(t.id,e.id,s.id) AS id, s.title, s.id AS scopeId,
       COALESCE(t.status,e.disposition,'ACTIVE') AS status, CAST(COALESCE(t.version,e.version) AS TEXT) AS version, t.archived_at AS archivedAt,
-      t.origin, CAST(t.current_revision_no AS TEXT) AS revisionNo, t.current_run_id AS currentRunId, e.read_at AS readAt
+      t.origin, CAST(t.current_revision_no AS TEXT) AS revisionNo, t.current_run_id AS currentRunId, e.read_at AS readAt,
+      e.connector_id AS sourceId
       FROM scopes s LEFT JOIN tasks t ON t.workspace_id=s.workspace_id AND t.home_scope_id=s.id
       LEFT JOIN events e ON e.workspace_id=s.workspace_id AND e.scope_id=s.id
       WHERE s.workspace_id=:ws AND s.kind=? AND s.deleted_at IS NULL AND (s.last_activity_seq,s.id)<(CAST(? AS INTEGER),?)
@@ -631,7 +679,9 @@ export class Authority {
     const page = rows.slice(0, limit);
     const last = page.at(-1);
     return {
-      items: page.map(({ sortId: _id, sortSeq: _seq, archivedAt, ...row }) => ({ ...row, archivedAt: archivedAt ? iso(archivedAt) : null })),
+      items: page.map(({ sortId: _id, sortSeq: _seq, archivedAt, sourceId, ...row }) => ({
+        ...row, archivedAt: archivedAt ? iso(archivedAt) : null, ...(sourceId ? { sourceId } : {}),
+      })),
       asOfSeq: this.db.header().seq, nextKey: last && rows.length > limit ? { id: last.sortId, seq: last.sortSeq } : null,
     };
   }
@@ -645,13 +695,24 @@ export class Authority {
         FROM inputs WHERE workspace_id=:ws AND status!='BOUND' ORDER BY received_seq DESC LIMIT 30`) };
   }
 
-  scope(id: string, before: string, limit: number) { return this.sessions.snapshot(id, before, limit); }
+  scope(id: string, before: string, limit: number) {
+    const page = this.sessions.snapshot(id, before, limit);
+    const eventId = page.scope.eventId;
+    if (!eventId) return page;
+    const event = must(this.db.get<{ sourceId: string; occurredAt: number; payloadRef: string }>(`SELECT connector_id AS sourceId,
+      occurred_at AS occurredAt, payload_ref AS payloadRef FROM events WHERE workspace_id=:ws AND id=?`, eventId));
+    const relatedTasks = this.db.all(`SELECT id, home_scope_id AS scopeId, title, origin FROM tasks
+      WHERE workspace_id=:ws AND origin_event_id=? ORDER BY rowid DESC LIMIT 30`, eventId);
+    return { ...page, event: { ...event, occurredAt: iso(event.occurredAt) }, relatedTasks };
+  }
   turnChunks(id: string, before: string, limit: number) {
     const data = this.sessions.chunks(id, before, limit);
     const operations = this.ops.forTurn(id);
-    const failure = data.status === 'FAILED' ? this.queue.get(id).result : null;
+    const result = data.status === 'FAILED' || data.status === 'COMPLETED' ? this.queue.get(id).result : null;
+    const artifactVersionIds = data.status === 'COMPLETED' && result ? parse<ReplyResult>(result).artifactVersionIds : undefined;
     return { ...data, ...(operations.length ? { operations } : {}),
-      ...(failure ? { failure: parse(failure) } : {}) };
+      ...(artifactVersionIds?.length ? { artifactVersionIds } : {}),
+      ...(data.status === 'FAILED' && result ? { failure: parse(result) } : {}) };
   }
   taskRuns(id: string, after: number, limit: number) {
     const task = this.tasks.get(id);
@@ -664,12 +725,17 @@ export class Authority {
   runTrace(id: string, after: number, limit: number) {
     const run = must(this.db.get(`SELECT id, task_id AS taskId, CAST(revision_no AS TEXT) AS revisionNo, mode, status
       FROM runs WHERE workspace_id=:ws AND id=?`, id));
-    const items = this.db.all<{ position: number; payload: string; createdAt: number }>(
-      `SELECT seq AS position, CAST(seq AS TEXT) AS seq, work_id AS stepId, operation_id AS operationId, kind, actor,
-      payload, created_at AS createdAt FROM execution_entries WHERE workspace_id=:ws AND run_id=? AND seq<?
-      ORDER BY execution_entries.seq DESC LIMIT ?`, id, after, limit + 1);
+    const items = this.db.all<{ position: number; payload: string; createdAt: number; outputRefs: string | null }>(
+      `SELECT e.seq AS position, CAST(e.seq AS TEXT) AS seq, e.work_id AS stepId, e.operation_id AS operationId,
+      e.kind, e.actor, e.payload, e.created_at AS createdAt, json_extract(w.spec, '$.key') AS stepKey,
+      CASE WHEN e.kind='work.changed' AND json_extract(e.payload, '$.state')='SUCCEEDED' THEN w.output_refs END AS outputRefs
+      FROM execution_entries e LEFT JOIN work_items w ON w.workspace_id=e.workspace_id AND w.id=e.work_id
+      WHERE e.workspace_id=:ws AND e.run_id=? AND e.seq<? ORDER BY e.seq DESC LIMIT ?`, id, after, limit + 1);
     const { items: page, ...cursor } = this.positionPage(items, limit);
-    return { run, ...cursor, items: page.map(({ payload, createdAt, ...row }) => ({ ...row, data: parse(payload), createdAt: iso(createdAt) })) };
+    return { run, ...cursor, items: page.map(({ payload, createdAt, outputRefs, ...row }) => ({
+      ...row, data: parse(payload), createdAt: iso(createdAt),
+      ...(outputRefs && outputRefs !== '[]' ? { outputVersionIds: parse<string[]>(outputRefs) } : {}),
+    })) };
   }
   runExecution(id: string, after: number, limit: number) {
     const run = must(this.db.get<ExecutionPage['run'] & { mode: ExecutionPage['mode'] }>(

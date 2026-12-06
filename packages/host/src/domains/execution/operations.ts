@@ -246,22 +246,22 @@ export class Operations {
     return decision;
   }
 
-  private reconcile(operation: Operation, conflict?: Operation['evidence_conflict']): WorkRow {
+  private reconcile(operation: Operation, conflict?: Operation['evidence_conflict'], evidenceRef?: string): WorkRow {
     this.db.run(`UPDATE operations SET status='RECONCILE', evidence_conflict=COALESCE(?, evidence_conflict)
       WHERE workspace_id=:ws AND id=?`, conflict ?? null, operation.id);
     const work = this.queue.get(operation.work_id);
     this.queue.state(work, 'RECONCILE', { reason: 'RECONCILE', wakeAt: Date.now() + 500 });
-    this.recordState(operation, 'RECONCILE');
+    this.recordState(operation, 'RECONCILE', evidenceRef);
     return work;
   }
 
-  private resolve(operation: Operation, outcome: string, effect: string, reason?: string): void {
+  private resolve(operation: Operation, outcome: string, effect: string, reason?: string, evidenceRef?: string): void {
     this.db.run(`UPDATE operations SET status='RESOLVED', outcome=?, effect=?, recovery_uncertain=0, evidence_conflict=NULL
       WHERE workspace_id=:ws AND id=?`,
       outcome, effect, operation.id);
     this.queue.state(this.queue.get(operation.work_id), outcome === 'SUCCEEDED' ? 'SUCCEEDED' :
       outcome === 'CANCELLED' ? 'CANCELLED' : 'FAILED', { reason });
-    this.recordState(operation, 'RESOLVED');
+    this.recordState(operation, 'RESOLVED', evidenceRef);
   }
 
   notification(id: string, status: string, operationStatus?: string): void {
@@ -272,7 +272,7 @@ export class Operations {
     this.db.change('notification.changed', id, { status, operationStatus }, row.scope_id);
   }
 
-  private recordState(operation: Operation, status: string): void {
+  private recordState(operation: Operation, status: string, evidenceRef?: string): void {
     const work = this.queue.get(operation.work_id);
     if (work.kind === 'TURN_TOOL') {
       const { turnId } = parse<Extract<WorkSpec, { kind: 'TURN_TOOL' }>>(work.spec);
@@ -284,8 +284,12 @@ export class Operations {
       this.notification(operation.notification_id, notificationStatus, status);
     } else if (work.run_id) {
       const seq = this.db.change('run.changed', work.run_id, { operationId: operation.id, operationStatus: status }, work.scope_id ?? undefined);
+      const current = this.get(operation.id);
       this.db.run('INSERT INTO execution_entries VALUES(:ws, ?, ?, ?, ?, ?, ?, ?, ?)',
-        work.run_id, seq, work.id, operation.id, 'operation.changed', operation.connector_id, json({ status }), Date.now());
+        work.run_id, seq, work.id, operation.id, 'operation.changed', operation.connector_id, json({
+          status, outcome: current.outcome ?? undefined, effect: current.effect ?? undefined,
+          externalRef: current.external_ref ?? undefined, evidenceRef,
+        }), Date.now());
     }
   }
 
@@ -389,19 +393,23 @@ export class Operations {
       retryableNotSent, attemptsRemaining: work.retry_limit - work.tries,
       retryAuthorized: retryableNotSent && Boolean(this.access.grant(operation.connector_id, operation.resource_key, operation.action_kind)),
     });
+    if ((decision.kind === 'keep' || decision.kind === 'advance-sequence') && !old?.operation_id && work.kind === 'TURN_TOOL') {
+      const { turnId } = parse<Extract<WorkSpec, { kind: 'TURN_TOOL' }>>(work.spec);
+      this.turnChanged(turnId);
+    }
     if (decision.kind === 'keep') return { status: operation.status };
     if (decision.kind === 'advance-sequence') {
       this.db.run('UPDATE operations SET external_sequence=? WHERE workspace_id=:ws AND id=?', decision.externalSequence, operation.id);
       return { status: operation.status };
     }
     if (decision.kind === 'reference-conflict') {
-      this.reconcile(operation, 'REFERENCE');
+      this.reconcile(operation, 'REFERENCE', request.evidenceRef);
       return { status: 'RECONCILE' };
     }
     if (decision.kind === 'outcome-conflict') {
       this.db.run("UPDATE operations SET external_sequence=?, effect=CASE WHEN ?='PARTIAL' THEN 'PARTIAL' ELSE effect END WHERE workspace_id=:ws AND id=?",
         decision.externalSequence, request.effect ?? null, operation.id);
-      this.reconcile(operation, decision.ordered ? 'OUTCOME' : 'UNORDERED_OUTCOME');
+      this.reconcile(operation, decision.ordered ? 'OUTCOME' : 'UNORDERED_OUTCOME', request.evidenceRef);
       return { status: 'RECONCILE' };
     }
     if (request.externalRef || request.externalSequence) this.db.run(`UPDATE operations SET external_ref=COALESCE(?, external_ref),
@@ -411,17 +419,17 @@ export class Operations {
       this.db.run(`UPDATE operations SET status='PREPARED', outcome='FAILED', effect='NONE', evidence_conflict=NULL
         WHERE workspace_id=:ws AND id=?`, operation.id);
       this.queue.state(work, 'WAITING', { reason: 'RETRY', wakeAt: Date.now() + 500 * work.tries });
-      this.recordState(operation, 'PREPARED');
+      this.recordState(operation, 'PREPARED', request.evidenceRef);
     } else if (decision.kind === 'resolve') {
-      this.resolve(operation, decision.outcome, decision.effect);
+      this.resolve(operation, decision.outcome, decision.effect, undefined, request.evidenceRef);
     } else if (decision.kind === 'wait-external') {
       this.db.run("UPDATE operations SET status='WAIT_EXTERNAL' WHERE workspace_id=:ws AND id=?", operation.id);
       this.queue.state(work, 'RECONCILE', { reason: 'EXTERNAL', wakeAt: Date.now() + 10_000 });
-      this.recordState(operation, 'WAIT_EXTERNAL');
+      this.recordState(operation, 'WAIT_EXTERNAL', request.evidenceRef);
     } else {
       if (decision.kind === 'partial') this.db.run(
         "UPDATE operations SET effect='PARTIAL' WHERE workspace_id=:ws AND id=?", operation.id);
-      this.reconcile(operation);
+      this.reconcile(operation, undefined, request.evidenceRef);
     }
     return { status: this.get(operation.id).status };
   }
@@ -456,10 +464,20 @@ export class Operations {
   }
 
   forTurn(id: string) {
-    return this.db.all(`SELECT o.id AS operationId, w.id AS workId, json_extract(w.spec,'$.callRef') AS callRef,
-      o.status, o.outcome, o.effect, o.external_ref AS externalRef, CAST(o.dispatch_generation AS TEXT) AS dispatchGeneration
+    const operations = this.db.all<Record<string, unknown> & { receiptEvidence: string }>(`SELECT o.id AS operationId, w.id AS workId,
+      json_extract(w.spec,'$.callRef') AS callRef,
+      o.status, o.outcome, o.effect, o.external_ref AS externalRef, CAST(o.dispatch_generation AS TEXT) AS dispatchGeneration,
+      (SELECT json_group_array(json_object('receiptKey', receipt_key, 'evidenceRef', json_extract(payload, '$.evidenceRef'),
+        'outcome', json_extract(payload, '$.outcome'), 'effect', json_extract(payload, '$.effect'),
+        'dispatchGeneration', CAST(dispatch_generation AS TEXT)))
+        FROM (SELECT receipt_key, payload, dispatch_generation FROM operation_receipts r
+          WHERE r.workspace_id=o.workspace_id AND r.connector_id=o.connector_id AND r.operation_id=o.id
+          ORDER BY received_at DESC, receipt_key DESC LIMIT 4)) AS receiptEvidence
       FROM work_items w JOIN operations o ON o.workspace_id=w.workspace_id AND o.work_id=w.id
       WHERE w.workspace_id=:ws AND w.kind='TURN_TOOL' AND json_extract(w.spec,'$.turnId')=?
       ORDER BY w.created_at, w.id`, id);
+    return operations.map(({ receiptEvidence, ...operation }) => ({
+      ...operation, ...(receiptEvidence !== '[]' ? { receiptEvidence: parse(receiptEvidence) } : {}),
+    }));
   }
 }

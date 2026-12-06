@@ -3,7 +3,7 @@ import { createServer } from 'node:http';
 import { basename, dirname, join, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { uuidPattern } from '@personal-agent/protocol';
-import type { HostConfig } from './runtime/model.js';
+import { agentProvider, type HostConfig } from './runtime/model.js';
 import { Supervisor } from './runtime/supervisor.js';
 import { AuthorityClient } from './storage/client.js';
 import { createTransport } from './transport/http.js';
@@ -50,6 +50,11 @@ export async function createHost(config: HostConfig, options: { port?: number; a
       if (declared.modelConnectorId && !uuid.test(declared.modelConnectorId)) throw new Error('Invalid workspace model connector');
       const providers = agentProviders(declared, uuid);
       if (declared.agent) privateConfig.checkPublic(declared.agent);
+      const modelBinding = declared.modelCredentialRef ? privateConfig.binding(workspaceId, declared.modelCredentialRef) : undefined;
+      if (declared.modelCredentialRef && (!declared.agent || !modelBinding ||
+        modelBinding.connectorId !== declared.modelConnectorId || modelBinding.extensionId !== agentProvider)) {
+        throw new Error('Invalid workspace model credential binding');
+      }
       const entries = Object.entries(declared.channels ?? {});
       const owners = entries.map(([, channel]) => channel.extensionId);
       if (owners.length !== new Set(owners).size || owners.some(id => !/^[a-z][a-z0-9-]*\.[a-z][a-z0-9-]*$/.test(id))) {
@@ -62,8 +67,11 @@ export async function createHost(config: HostConfig, options: { port?: number; a
       const channels = Object.fromEntries(entries.map(([id, channel]) =>
         [id, { extensionId: channel.extensionId, participants: channel.participants }]));
       const authority = new AuthorityClient({ directory, workspaceId, ownerId: config.ownerId,
-        channels, providers, limits: config.limits, modelConnectorId: declared.modelConnectorId, agent: declared.agent });
+        channels, providers: modelBinding ? declared.providers : providers, limits: config.limits,
+        modelConnectorId: declared.modelConnectorId, agent: declared.agent,
+        ...(modelBinding && { modelBinding: { ...modelBinding, ref: declared.modelCredentialRef! } }) });
       const scoped = { ...config, workspaceId, channels: declared.channels, providers, agent: declared.agent,
+        modelConnectorId: declared.modelConnectorId, modelCredentialRef: declared.modelCredentialRef,
         artifactDirectory: join(directory, 'artifacts'), staticDirectory };
       const supervisor = new Supervisor(authority, scoped, privateConfig);
       const transport = createTransport(authority, supervisor, scoped, privateConfig, id => spaces.has(id));

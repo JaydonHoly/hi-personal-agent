@@ -75,8 +75,12 @@ export function startAgentAdapter(agent: AgentConfig, ports: AgentAdapterPorts) 
       }
       lastFlush = Date.now();
     };
+    let modelReplaced = false;
     const adapter: ModelAdapter = async (request, options) => {
-      const apiKey = await ports.readAPIKey(lease(), request.signal);
+      const apiKey = await ports.readAPIKey(lease(), request.signal).catch(error => {
+        modelReplaced = error?.code === 'MODEL_CONFIGURATION_CHANGED';
+        throw error;
+      });
       request.signal?.throwIfAborted();
       return openaiCompatible({ ...agent.model, apiKey })(request, options);
     };
@@ -120,7 +124,7 @@ export function startAgentAdapter(agent: AgentConfig, ports: AgentAdapterPorts) 
         await host.work.report({ ...lease(), outcome: 'SUCCEEDED', result: { text, artifactVersionIds: [] } }, signal);
       } else {
         await host.work.report({ ...lease(), outcome: 'FAILED',
-          result: { code: timeout.aborted ? 'MODEL_TIMEOUT' : result.status === 'failed' ? result.code :
+          result: { code: modelReplaced ? 'MODEL_CONFIGURATION_CHANGED' : timeout.aborted ? 'MODEL_TIMEOUT' : result.status === 'failed' ? result.code :
             result.status === 'done' ? 'EMPTY_REPLY' : 'HOST_FAILED' } }, signal);
       }
     } finally {

@@ -1,5 +1,7 @@
 # Client SDK 技术设计
 
+产品应用使用这些端口的方式见 [Personal UI 技术设计](../design/personal-ui.md)。
+
 `packages/client-sdk` 提供可独立安装的客户端能力。它拥有待发请求、查询调度、派生缓存、变更应用和恢复状态。`personal-ui` 持有草稿、界面焦点、布局、阅读位置和实际渲染。Host 持有输入受理、业务状态、权限及可回放变更。Personal Agent 通过现有 [HTTP API 和 SSE](API.md) 接入。其他应用可以注入自己的传输、存储和渲染端口。
 
 ## 模块与依赖

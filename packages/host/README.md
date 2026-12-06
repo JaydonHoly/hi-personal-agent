@@ -30,6 +30,8 @@ Windows 进程扩展在加载包代码前加入 Job Object，限制 CPU、提交
 
 ## 内置 Agent
 
+从工作台打开「模型设置」，使用当前 Host 的管理令牌读取和保存当前工作空间的模型地址、名称和 API Key。保存后重启 Host，内置 Agent 会使用该设置。新密钥写入私有配置。浏览器回显密钥是否已经配置。由设置页登记的模型连接继续通过设置页维护。
+
 在所需工作区的私有配置中设置 `modelConnectorId` 和 `agent.model`。例如 `"agent": { "model": { "baseURL": "http://127.0.0.1:8000/v1", "name": "local-model" } }`。在同一工作空间登记模型凭据，`extensionId` 使用 `personal-agent.agent`，`connectorId` 使用 `modelConnectorId`。再用 `connector.put` 把该 `credentialRef` 绑定到模型连接。可用 `agent.system` 配置系统指令。部署已有 Agent 提供方时，可继续通过 `providers` 为 `agent.resolve@1` 和 `agent.reply@1` 选择提供方。
 
 可选的 `agent.bash` 接收 `{ connectorId, targets }`。连接 UUID 独立于模型连接。目标是指向隔离执行范围的短名称。部署时配对同时具备 `agent.tool.bash@1` 和 `connector.<connectorId>@1` 的工作器，并登记 `bash.run` 授权或审批原操作。一个目标必须对应独立的资源范围。工作器按原操作和代次执行、记录并核对。宿主通过现有工作器协议交付脚本与状态。见 [Agent 运行合同](../../docs/specs/agent.md)。

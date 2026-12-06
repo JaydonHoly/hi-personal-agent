@@ -36,6 +36,7 @@ export interface HostConfig {
   packages?: Record<string, string>;
   providers?: Record<string, string>;
   modelConnectorId?: string;
+  modelCredentialRef?: string;
   agent?: AgentConfig;
   limits?: { leaseMs?: number; restartLimit?: number; restartDelayMs?: number; handshakeMs?: number; drainMs?: number };
 }
@@ -44,6 +45,7 @@ export interface WorkspaceConfig {
   channels?: Record<string, ChannelConfig>;
   providers?: Record<string, string>;
   modelConnectorId?: string;
+  modelCredentialRef?: string;
   agent?: AgentConfig;
 }
 

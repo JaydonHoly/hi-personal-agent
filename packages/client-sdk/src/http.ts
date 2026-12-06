@@ -123,7 +123,7 @@ function affects(request: Query, change: Change<HostDelta>, snapshot?: Snapshot<
   if (request.key === 'chats') return change.kind === 'conversation.changed' || change.kind === 'timeline.added';
   if (request.key === 'capabilities') return change.kind === 'access.changed' || change.kind === 'extension.changed';
   const id = request.objectKey ?? queryObjectKey(request);
-  return id === change.objectId || (request.key === 'scope' && id === change.scopeId) ||
+  return id === change.objectId || (request.key === 'scope' && (id === change.scopeId || id === change.data.relatedEventScopeId)) ||
     (request.key === 'artifact.version' && id === change.data.versionId) ||
     (request.key === 'task.runs' && (id === change.data.taskId ||
       (change.kind === 'run.changed' && (!snapshot || snapshot.value.items?.some(run => run.runId === change.objectId))))) ||
@@ -136,9 +136,7 @@ function merge(request: Query, snapshot: Snapshot<HostPage>, changes: readonly C
   if (request.key === 'turn.chunks') {
     let items = value.items ?? [];
     for (const { kind, data } of changes) {
-      if (kind === 'turn.changed' && typeof data.status === 'string') {
-        value = { ...value, status: data.status };
-      } else if (kind === 'turn.chunk' && isCounter(data.chunkSeq) && typeof data.text === 'string') {
+      if (kind === 'turn.chunk' && isCounter(data.chunkSeq) && typeof data.text === 'string') {
         const { chunkSeq, text } = data;
         if (!request.cursor && !items.some(item => item.chunkSeq === chunkSeq)) {
           if (items.length >= (request.limit ?? 30)) return;

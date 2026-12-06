@@ -125,12 +125,12 @@
 | `GET /capabilities` | `{ connectorKinds, workerProtocol, activeConnectors, configuredConnectors, mcpConnections, executionSdk? }`。`executionSdk: [1]` 声明支持步骤视图、操作快照和工作器未发证据。`activeConnectors` 保留活动渠道连接 ID。`mcpConnections` 给出 `{connectorId, capability, major, version, status}`，状态随当前实例报告及其期限变化。 |
 | `GET /ui-contributions?slot=...&objectId=...&version=...` | 返回 `{items}`。描述含原目标、`extensionId`、`contributionId`、`generation`、`expiresAt` 和同源 `src`。任务使用当前任务版本，产物使用属于该对象的不可变产物版本 ID。无授权挂载时返回空列表。 |
 | `GET /collections/{events\|tasks\|chats}?cursor=...&filter=...&q=...` | `{ items, nextCursor, asOfSeq }`。事件筛选 `unread/pending/closed`，任务筛选 `active/recent/archived`，普通会话支持最近活动和关键词搜索。 |
-| `GET /scopes/{scopeId}?before=...&limit=...` | `{ scope, timeline, asOfSeq, nextCursor }`。`scope` 含 `id, kind, title, state` 及对应业务 ID。时间轴项含 `seq, kind, recordId, summary` 和可用内容引用。事件范围含办理任务链接。 |
+| `GET /scopes/{scopeId}?before=...&limit=...` | `{ scope, timeline, asOfSeq, nextCursor }`。`scope` 含 `id, kind, title, state` 及对应业务 ID。时间轴项含 `seq, kind, recordId, summary` 和可用内容引用。事件范围还返回来源、发生时间与载荷引用，并返回最多 30 条相关任务链接。 |
 | `GET /tasks/{taskId}/runs?cursor=...` | `{ task, items, nextCursor, asOfSeq }`。任务头至少返回 `id, homeScopeId, origin, revisionNo, currentRunId, status, version, archivedAt`。执行条目含状态、步骤摘要和产物引用。 |
-| `GET /runs/{runId}/trace?cursor=...` | `{ run, items, nextCursor, asOfSeq }`。记录含时间、序号、参与者、关联步骤、尝试、操作、模型、工具结果和限制。文件与大日志按产物引用读取。 |
+| `GET /runs/{runId}/trace?cursor=...` | `{ run, items, nextCursor, asOfSeq }`。记录含时间、序号、参与者、关联步骤、尝试、操作、模型、工具结果和限制。成功步骤在该原始记录中可带 `outputVersionIds`。操作变化可带记录时的 `outcome`、`effect`、`externalRef` 和触发本次变化的 `evidenceRef`。文件与大日志按产物引用读取。 |
 | `GET /runs/{runId}/trace?view=steps&cursor=...` | 使用工作区查询权限读取[执行 SDK 视图](execution.md)。每页返回 `{ run, mode, items, asOfSeq, nextCursor? }`。游标绑定本视图，步骤含当前等待、检查点和原操作引用。 |
-| `GET /inputs/{inputId}` | 输入的持久受理与归属状态。客户端恢复未得到确认的本地发送时使用。 |
-| `GET /turns/{turnId}/chunks?before=...&limit=...` | 分页读取回合已经提交的片段。返回 `turnId, lastChunkSeq, status, items, asOfSeq, nextCursor`。内置 Agent 回合可附 `failure: { code }` 和原工具操作摘要 `operations`。范围时间轴中的 `turn.chunks` 内容引用可用于恢复分段回复。 |
+| `GET /inputs/{inputId}` | 输入的持久受理与归属状态。正在核对跨工作空间归属的输入可带 `linkState: "PENDING"`。客户端恢复未得到确认的本地发送时使用。 |
+| `GET /turns/{turnId}/chunks?before=...&limit=...` | 分页读取回合已经提交的片段。返回 `turnId, lastChunkSeq, status, items, asOfSeq, nextCursor`。内置 Agent 回合可附 `failure: { code }` 和原工具操作摘要 `operations`。完成的回复可附原 `artifactVersionIds`。范围时间轴中的 `turn.chunks` 内容引用可用于恢复分段回复。 |
 | `GET /artifact-versions/{versionId}`、`GET /artifact-versions/{versionId}/content` | 分别读取版本、摘要、大小及来源，或读取内容。两者分别校验对该版本的访问权限。 |
 | `GET /exports/manifest?scopeId=...&cursor=...` | 返回授权范围内的消息、任务版本、执行记录、产物版本及不可用引用。清单可分页，内容通过版本下载接口取得。 |
 
@@ -144,7 +144,9 @@ UI 使用当前目标和焦点过滤异步挂载结果。加载 `src` 时，宿�
 
 客户端记录已经应用的工作区游标，重连用 `after` 显式提交。`Last-Event-ID` 仅可表示同一已应用位置。两个值同时提供时必须一致。起点过旧或代次不匹配时先返回 `410`。连接期间失去追赶能力时发送 `reset-required` 并关闭。客户端丢弃失效的服务端缓存页，保留本地草稿和待发项。重新读取工作台和当前范围，再使用工作台游标接续变更。单对象快照的 `asOfSeq` 只决定当前代次下该对象可忽略哪些较旧的变更。对象快照与读取期间收到的较新变化合并。其他对象仍按全局游标处理。
 
-Bash 操作变化沿用 `turn.changed` 及其正文游标。回合片段查询的 `operations` 提供 `callRef`、工作 ID、原操作 ID、状态、派发代次、外部引用及已确认效果。脚本和回执原文由执行域保存。
+Bash 操作变化沿用 `turn.changed` 及其正文游标。回合片段查询的 `operations` 提供 `callRef`、工作 ID、原操作 ID、状态、派发代次、外部引用及已确认效果。每个操作可带最近四条原回执的身份、代次、证据引用和报告结果。脚本和回执原文由执行域保存。
+
+从事件创建任务或修改关联任务标题时，`task.changed.data.relatedEventScopeId` 标识受影响的原事件范围。收到该字段后可重新读取事件的关联任务。
 
 ## 工作器、连接器和产物
 

@@ -15,7 +15,7 @@ import { guard, hash } from '../storage/store.js';
 import { ChangeStream } from './changes.js';
 import { Blobs } from './blobs.js';
 import {
-  hostRequests, validateCommand, validateCredentialWrite, validateDispatchControl, validateExtensionCommand, validateIngress, validateInput, validatePair,
+  hostRequests, validateCommand, validateCredentialWrite, validateDispatchControl, validateExtensionCommand, validateIngress, validateInput, validateModelWrite, validatePair,
   validatePublish, validateUpload, validateView,
 } from './contracts.js';
 
@@ -178,6 +178,19 @@ export function createTransport(authority: AuthorityClient, supervisor: Supervis
         control: 'READY', reason: health ? undefined : authority.reason, runningInstances: supervisor.size() });
     }
     if (req.method === 'GET' && path === '/config/credentials') return respond(res, 200, { items: privateConfig.status(config.workspaceId) });
+    if (path === '/config/model' && (req.method === 'GET' || req.method === 'PUT')) {
+      const [connector, externalAgent] = await Promise.all([
+        config.modelConnectorId ? authority.call('modelConnector', [], true) : undefined,
+        authority.call('externalAgentConfigured', [], true),
+      ]);
+      const legacyRef = connector?.credentialRef ?? undefined;
+      if (req.method === 'GET') return respond(res, 200, privateConfig.modelStatus(config.workspaceId, legacyRef, externalAgent));
+      const origin = header(req, 'origin');
+      guard(!origin || equal(origin, config.origin), 'FORBIDDEN', 'Model settings require the Host origin');
+      guard(!connector || connector.kind === 'model', 'STATE_CONFLICT', 'The current connection belongs to another capability');
+      const input = validateModelWrite(await body(req));
+      return respond(res, 200, await privateConfig.putModel(config.workspaceId, legacyRef, input, externalAgent));
+    }
     const credential = path.match(/^\/config\/credentials\/([a-zA-Z0-9_.-]{1,100})$/);
     if (req.method === 'PUT' && credential) {
       await authority.call('header', [], true);

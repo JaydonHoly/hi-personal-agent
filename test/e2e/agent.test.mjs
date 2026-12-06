@@ -8,6 +8,37 @@ import { eventually, fixture, lease } from '../fixtures/host.mjs';
 import { prepareRestoredWorkspace } from '../../packages/host/dist/index.js';
 import { Store } from '../../packages/host/dist/storage/store.js';
 
+test('a model saved before an external Agent is enabled keeps that Agent’s queued reply',
+  { skip: process.platform !== 'win32' }, async t => {
+    const f = await fixture(t, { limits: { leaseMs: 10_000 } });
+    const settings = (await f.runtime('/config/model')).data;
+    const save = await f.runtime('/config/model', { method: 'PUT', payload: {
+      baseURL: 'http://127.0.0.1:1/v1', name: 'staged-model', apiKey: 'staged-model-fixture-key',
+      expectedRevision: settings.revision,
+    } });
+    assert.equal(save.status, 200, JSON.stringify(save.data));
+    assert.equal(save.data.restartRequired, true);
+    await f.activate('fixture.agent');
+    const id = randomUUID();
+    assert.equal((await f.api('/inputs', { method: 'POST', payload: { inputId: id, viewId: randomUUID(),
+      text: 'Queued for external Agent', refs: [], focus: { scopeId: null, focusSeq: '1' }, target: null } })).status, 202);
+    const action = (method, payload) => f.action('fixture.agent', 'work', method, payload);
+    const resolve = await eventually(() => action('claim', randomUUID()), claim =>
+      claim?.work?.kind === 'RESOLVE_INPUT', 'External Agent claimed its original input');
+    assert.equal(resolve.work.inputId, id);
+    assert.equal((await action('report', { ...lease(resolve), outcome: 'SUCCEEDED', result: { kind: 'chat' } })).status, 'SUCCEEDED');
+    const scopeId = (await f.api('/inputs/' + id)).data.boundScopeId;
+    const originalTurn = (await f.api('/scopes/' + scopeId)).data.timeline.find(record => record.kind === 'turn').recordId;
+    await f.restart(undefined, { reloadConfig: true });
+    await f.ready('fixture.agent', 'ACTIVE');
+    assert.equal((await f.runtime('/config/model')).data.managedExternally, true);
+    const reply = await eventually(() => action('claim', randomUUID()), claim => claim?.work?.kind === 'REPLY',
+      'External Agent retained its queued reply after restart');
+    assert.equal(reply.work.turnId, originalTurn);
+    assert.equal((await action('report', { ...lease(reply), outcome: 'SUCCEEDED',
+      result: { text: 'Original Agent replied', artifactVersionIds: [] } })).status, 'SUCCEEDED');
+  });
+
 test('the host Agent keeps Bash effects on their original operation across restart and new turns', async t => {
   const requests = [];
   const key = 'synthetic-agent-model-key';
@@ -198,6 +229,8 @@ test('the host Agent keeps Bash effects on their original operation across resta
   const verified = (await f.api(`/turns/${first.turn}/chunks`)).data.operations[0];
   assert.deepEqual([verified.operationId, verified.status, verified.effect, verified.externalRef],
     [original.operationId, 'RESOLVED', 'APPLIED', 'fixture-resource-write']);
+  assert(verified.receiptEvidence.some(item => item.evidenceRef === 'verified-resource-log' &&
+    item.dispatchGeneration === original.dispatchGeneration && item.effect === 'APPLIED'));
 
   assert.equal((await f.runtime('/dispatch-control', { method: 'POST', payload: { commandId: randomUUID(), mode: 'RESUME' } })).status, 200);
   const legacy = await planStep({ capability: 'agent.tool.bash', connectorId: f.connectorA, action: 'fixture.write',

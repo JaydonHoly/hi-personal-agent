@@ -58,7 +58,8 @@ export class Sessions {
     return { inputId: id, status: input.status, receivedSeq: input.received_seq,
       boundScopeId: input.bound_scope_id ?? input.bound_external_scope_id ?? undefined, boundTaskId: input.bound_task_id ?? undefined,
       boundWorkspaceId: input.bound_workspace_id ?? undefined,
-      targetIssue: input.target_issue ?? undefined };
+      targetIssue: input.target_issue ?? undefined,
+      ...(input.status === 'NEEDS_TARGET' && this.pendingResolution(id) ? { linkState: 'PENDING' } : {}) };
   }
 
   inputContent(id: string) {

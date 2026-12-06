@@ -1,0 +1,970 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Personal Agent · 工作台原型</title>
+  <style>
+    :root {
+      color-scheme: light;
+      font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei UI", sans-serif;
+      --ink: #35415b;
+      --muted: #5c6b84;
+      --line: #e4eaf4;
+      --page: #fcfdff;
+      --rail: #f6f8fc;
+      --hover: #edf2fb;
+      --accent: #4d69c9;
+      --accent-ink: #4056a5;
+      --accent-bg: #e9efff;
+      --stream-ink: #397a9e;
+      --motion-fast: 140ms;
+      --motion-enter: 260ms;
+      --motion-ease: cubic-bezier(.16, .8, .22, 1);
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; overflow: hidden; background: var(--page); color: var(--ink); font-size: 14px; line-height: 1.55; }
+    button, textarea, input { font: inherit; }
+    button { cursor: pointer; color: inherit; transition: background-color var(--motion-fast), color var(--motion-fast), transform var(--motion-fast) var(--motion-ease); }
+    button:active:not(:disabled) { transform: scale(.98); }
+    button:focus-visible, input:focus-visible, textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    button:disabled { cursor: default; opacity: .45; }
+    [hidden] { display: none !important; }
+    .app { height: 100dvh; display: grid; grid-template-rows: 49px minmax(0, 1fr); }
+    .app-bar { padding: 0 17px; display: flex; justify-content: space-between; align-items: center; background: #fff; border-bottom: 1px solid var(--line); gap: 12px; }
+    .brand, .header-controls, .row, .scope-title, .compose-tools { display: flex; align-items: center; }
+    .brand { gap: 9px; min-width: 0; }
+    .brand-icon, .agent-icon { display: grid; place-items: center; flex: none; font-weight: 650; }
+    .brand-icon { width: 26px; height: 26px; border-radius: 8px; color: var(--accent-ink); background: var(--accent-bg); font-size: 15px; }
+    .brand strong { font-size: 14px; line-height: 1.2; letter-spacing: -.025em; white-space: nowrap; }
+    .workspace-name { font-size: 12px; color: var(--muted); border-left: 1px solid var(--line); padding-left: 10px; white-space: nowrap; }
+    .header-controls { gap: 4px; }
+    .button, .icon-button, .text-button, .segmented button { border: 0; background: transparent; font-size: 12px; font-weight: 600; border-radius: 7px; }
+    .button { padding: 6px 8px; white-space: nowrap; }
+    .button:hover, .icon-button:hover, .text-button:hover { background: var(--hover); }
+    .secondary { border: 1px solid var(--line); background: #fff; }
+    .primary { background: var(--accent); color: #fff; }
+    .primary:hover { background: var(--accent-ink); }
+    .app-bar .primary { background: var(--accent-bg); color: var(--accent-ink); }
+    .app-bar .primary:hover { background: #e0e9ff; }
+    .icon-button { width: 29px; height: 29px; display: grid; place-items: center; line-height: 1; font-size: 17px; color: var(--muted); }
+    .text-button { padding: 4px 6px; color: var(--accent-ink); }
+    .connection { display: inline-flex; gap: 5px; align-items: center; }
+    .dot { width: 6px; height: 6px; border-radius: 50%; background: #3e9b86; display: inline-block; flex: none; }
+    .dot.offline { background: #ba8750; }
+    .workspace { position: relative; display: flex; min-height: 0; }
+    .stage, .inspector { background: var(--page); min-width: 0; min-height: 0; overflow: hidden; }
+    .stage { flex: 1; display: grid; grid-template-rows: auto minmax(0, 1fr); }
+    .stage-bar { display: flex; align-items: center; gap: 9px; padding: 0 12px; border-bottom: 1px solid var(--line); }
+    .stage-bar > .button { flex: none; color: var(--muted); }
+    .stage-bar > .button[aria-expanded="true"] { background: var(--accent-bg); color: var(--accent-ink); }
+    .stage-grid { position: relative; display: flex; min-height: 0; min-width: 0; }
+    .rail { display: flex; flex-direction: column; flex: 0 0 195px; min-height: 0; overflow: hidden; background: var(--rail); border-right: 1px solid var(--line); }
+    .rail.tasks { flex-basis: 198px; border-right: 0; border-left: 1px solid var(--line); }
+    .segmented { display: flex; align-items: center; margin: 7px 12px 5px; gap: 12px; border-bottom: 1px solid var(--line); }
+    .segmented button { min-height: 30px; padding: 3px 1px; color: var(--muted); border-bottom: 2px solid transparent; border-radius: 0; }
+    .segmented button[aria-pressed="true"] { border-bottom-color: var(--accent); color: var(--accent-ink); }
+    .rail-list { list-style: none; margin: 0; padding: 3px 8px 10px; flex: 1; overflow: auto; min-height: 0; }
+    .rail-list li { margin: 3px 0; }
+    .rail-item { display: block; text-align: left; border: 0; background: none; width: 100%; border-radius: 8px; padding: 8px 10px; }
+    .rail-item:hover { background: var(--hover); }
+    .rail-item[aria-current="true"] { background: var(--accent-bg); }
+    .rail-item .name { display: block; font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .rail-item .meta { display: block; color: var(--muted); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: 3px; }
+    .unread { width: 5px; height: 5px; background: var(--accent); border-radius: 50%; display: inline-block; margin-inline-end: 6px; vertical-align: middle; }
+    .rail-footer { padding: 10px 13px; border-top: 1px solid var(--line); }
+    .conversation { flex: 1; min-width: 0; display: grid; grid-template-rows: minmax(0, 1fr) auto; overflow: hidden; }
+    .scope-bar { flex: 1; padding: 9px 0; min-width: 0; justify-content: space-between; gap: 9px; }
+    .scope-title { gap: 7px; min-width: 0; }
+    .scope-heading { min-width: 0; }
+    .scope-heading h1 { font-size: 16px; font-weight: 650; line-height: 1.35; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .scope-heading p { margin: 2px 0 0; font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .scope-actions { display: flex; gap: 4px; align-items: center; }
+    .scroll { min-height: 0; overflow: auto; padding: 35px clamp(16px, 4vw, 56px) 24px; overscroll-behavior: contain; }
+    .content { max-width: 690px; margin: 0 auto; }
+    .message { display: flex; gap: 9px; margin: 0 0 22px; align-items: flex-start; }
+    .message.user { justify-content: flex-end; }
+    .agent-icon { width: 21px; height: 21px; background: var(--accent-bg); color: var(--accent-ink); border-radius: 6px; font-size: 12px; margin-top: 3px; }
+    .message-body { min-width: 0; max-width: 94%; }
+    .message.user .message-body { max-width: min(88%, 540px); }
+    .bubble { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 15px; line-height: 1.7; }
+    .user .bubble { padding: 9px 15px; border-radius: 17px 17px 5px 17px; background: #eef2fb; }
+    .message-meta { margin-top: 4px; font-size: 11px; color: var(--muted); }
+    .user .message-meta { text-align: right; }
+    .activity { color: var(--muted); font-size: 12px; margin: 0 0 16px 30px; }
+    .activity summary { cursor: pointer; width: fit-content; border-radius: 6px; padding: 3px 6px; transition: background-color var(--motion-fast); }
+    .activity summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+    .activity summary:hover { background: var(--hover); }
+    .activity p { margin: 4px 0 0 14px; }
+    .process-count { margin-left: 6px; font-weight: 400; }
+    .process-steps { margin: 3px 0 3px 12px; padding: 4px 0 1px 13px; list-style: none; border-left: 1px solid var(--line); }
+    .process-steps li { display: flex; flex-wrap: wrap; gap: 2px 10px; padding: 4px 0; }
+    .process-steps strong { color: var(--ink); font-weight: 600; }
+    .process-log { margin: 5px 0 0 14px; }
+    .file-links { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 13px; margin: 10px 0; }
+    .file-link { display: inline-flex; gap: 6px; align-items: center; padding: 4px 8px; border: 1px solid var(--line); border-radius: 7px; background: #f6f8fe; color: var(--accent-ink); font-size: 12px; text-align: left; }
+    .file-link::before { content: ""; width: 8px; height: 10px; border: 1px solid #8197d2; border-radius: 2px; background: #ffffff9e; flex: none; }
+    .file-link:hover { background: var(--accent-bg); }
+    small { color: var(--muted); }
+    .empty { display: grid; place-content: center; text-align: center; min-height: 100%; gap: 5px; padding: 15px; }
+    .empty h2 { font-size: 21px; font-weight: 600; margin: 0; }
+    .empty p, .empty-list { color: var(--muted); margin: 0; }
+    .empty-list { padding: 14px 12px; font-size: 13px; }
+    .composer-region { padding: 7px clamp(13px, 4vw, 52px) 13px; }
+    .composer { max-width: 700px; margin-inline: auto; }
+    .composer { position: relative; background: linear-gradient(115deg, #f8fcff, #fff 48%, #fafbff); border: 1px solid transparent; border-radius: 18px; padding: 11px 11px 6px 14px; box-shadow: 0 0 0 1px #bccbe7, 0 2px 12px -5px #4f65a845; transition: box-shadow var(--motion-fast); }
+    .composer textarea { width: 100%; display: block; min-height: 2lh; max-height: 7lh; resize: none; border: 0; background: none; color: var(--ink); padding: 0; line-height: 1.55; font-size: 15px; }
+    @supports (field-sizing: content) { .composer textarea { field-sizing: content; } }
+    .composer textarea:focus { outline: none; }
+    .composer:focus-within { box-shadow: 0 0 0 1px #a3b6e0, 0 3px 15px -6px #4f65a84a; }
+    .composer[data-phase="thinking"]::after { content: ""; pointer-events: none; position: absolute; inset: auto 8% -1px; height: 2px; border-radius: 2px; background: linear-gradient(90deg, transparent 34%, #9fdbd9 46%, #879de9 52%, transparent 66%) 0 0 / 230% 100%; animation: think-sweep 1600ms ease-in-out infinite alternate; }
+    .compose-tools { justify-content: space-between; gap: 8px; min-height: 34px; margin-top: 3px; }
+    .compose-context { display: flex; flex: 1; min-width: 0; align-items: center; flex-wrap: wrap; gap: 3px 5px; }
+    .compose-tools small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    #compose-target { max-width: 100%; background: var(--hover); border-radius: 5px; padding: 2px 6px; }
+    .compose-buttons { display: flex; align-items: center; gap: 6px; }
+    .compose-buttons .primary { border-radius: 50%; width: 32px; height: 32px; padding: 0; font-size: 17px; }
+    .status-help { font-size: 11px; color: var(--muted); max-width: 115px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .status-help:empty { display: none; }
+    .status-help[data-tone="active"] { color: var(--accent-ink); }
+    .status-help[data-tone="warning"] { color: #916331; }
+    .inspector { flex: 0 0 clamp(290px, 36vw, 610px); display: grid; grid-template-rows: auto auto minmax(0, 1fr); border-left: 1px solid var(--line); background: #eff4fc; }
+    .inspector-heading { padding: 0 8px 0 0; min-height: 40px; justify-content: space-between; gap: 6px; background: var(--rail); }
+    .nav { display: flex; gap: 13px; padding: 0 12px; overflow-x: auto; }
+    .nav button { color: var(--muted); background: none; border: 0; padding: 10px 2px 9px; border-bottom: 2px solid transparent; white-space: nowrap; font-size: 12px; }
+    .nav button:focus-visible { outline-offset: -2px; }
+    .nav button[aria-pressed="true"] { border-bottom-color: var(--accent); color: var(--accent-ink); font-weight: 700; }
+    .inspector-context { padding: 5px 13px; justify-content: space-between; gap: 6px; border-block: 1px solid var(--line); background: var(--page); }
+    .resource-path { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; color: var(--muted); }
+    .inspector-content { min-height: 0; overflow: auto; padding: 20px 18px; overscroll-behavior: contain; }
+    .document-page { width: min(100%, 540px); min-height: 360px; margin-inline: auto; padding: clamp(16px, 4vw, 46px); background: white; border: 1px solid var(--line); }
+    .document-page h2 { margin: 3px 0 18px; font: 600 22px/1.4 "Noto Serif SC", "Songti SC", SimSun, serif; }
+    .document-page h3 { font-size: 14px; margin: 22px 0 5px; }
+    .document-page p { margin: 8px 0; }
+    .document-page table { border-collapse: collapse; width: 100%; font-size: 12px; }
+    .document-page th, .document-page td { padding: 5px 4px; text-align: left; border-bottom: 1px solid var(--line); }
+    .data-view, .log-content { width: min(100%, 540px); margin: 0 auto; padding: 20px 17px; background: white; border: 1px solid var(--line); }
+    .data-view h2 { margin: 0; font-size: 15px; }
+    .data-view p { margin: 5px 0 0; color: var(--muted); }
+    .log-content { min-height: 220px; white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.85 Consolas, "SFMono-Regular", monospace; }
+    canvas { width: 100%; height: 190px; display: block; margin: 10px 0 2px; }
+    .reference-chip { display: inline-flex; align-items: center; gap: 5px; border: 0; border-radius: 5px; padding: 2px 6px; color: var(--accent-ink); background: var(--accent-bg); font-size: 11px; margin-bottom: 4px; }
+    .compose-context .reference-chip { margin: 0; }
+    .overlay { display: none; }
+    .overlay.visible { display: block; position: absolute; border: 0; inset: 0; z-index: 2; background: #5a71a333; }
+    dialog { width: min(430px, calc(100% - 28px)); padding: 16px; border: 1px solid var(--line); border-radius: 14px; box-shadow: 0 16px 60px #485e8b26; color: var(--ink); }
+    dialog::backdrop { background: #546d9b4d; }
+    .dialog-header { justify-content: space-between; margin-bottom: 12px; }
+    .dialog-header h2 { font-size: 16px; margin: 0; }
+    .dialog-list { display: grid; gap: 7px; }
+    .dialog-list button { text-align: left; }
+    .dialog-field { display: grid; gap: 6px; font-size: 13px; font-weight: 600; margin: 10px 0; }
+    .dialog-field input { border: 1px solid var(--line); border-radius: 8px; padding: 8px; }
+    .dialog-controls { display: flex; justify-content: flex-end; gap: 7px; margin-top: 14px; }
+    .message.enter, .resource-enter, .inspector:not([hidden]), .rail:not([hidden]), dialog[open] {
+      animation: arrive var(--motion-enter) var(--motion-ease) both;
+    }
+    .stream-fragment { animation: fragment-in var(--motion-fast) var(--motion-ease) both; }
+    @keyframes arrive { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+    @keyframes fragment-in { from { color: var(--stream-ink); opacity: .55; } to { color: inherit; opacity: 1; } }
+    @keyframes think-sweep { from { background-position: 68% 0; } to { background-position: 32% 0; } }
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after { animation: none !important; transition: none !important; }
+      button:active:not(:disabled) { transform: none; }
+    }
+    @media (max-width: 1200px) {
+      .tasks.rail { position: absolute; z-index: 3; inset: 0 0 0 auto; width: min(230px, 100%); box-shadow: 0 12px 28px #4057842b; }
+    }
+    @media (max-width: 960px) {
+      .workspace { flex-direction: column; }
+      .inspector { flex: 0 0 min(42dvh, 345px); border-left: 0; border-top: 1px solid var(--line); }
+    }
+    @media (max-width: 760px) {
+      .app-bar { padding: 0 8px; gap: 5px; }
+      .brand { gap: 5px; }
+      .brand strong { font-size: 13px; }
+      .workspace-name { display: none; }
+      .header-controls { gap: 2px; }
+      .header-controls .button { padding: 5px; font-size: 11px; }
+      .inspector { flex: 0 0 min(39dvh, 310px); }
+      .inspector-heading { min-height: 37px; }
+      .inspector-content { padding: 10px; }
+      .rail.events { position: absolute; z-index: 3; inset: 0 auto 0 0; width: min(230px, 100%); box-shadow: 0 12px 28px #4057842b; }
+      .stage-bar { padding: 0 6px; gap: 4px; }
+      .stage-bar > .button { padding: 5px; }
+      .scope-bar { padding: 8px 0; }
+      .scope-title { gap: 4px; }
+      .scope-heading h1 { font-size: 14px; }
+      .scope-actions .button { padding: 5px; }
+      .scroll { padding: 22px 14px; }
+      .compose-tools small { font-size: 11px; }
+    }
+    @media (min-width: 650px) and (max-width: 960px) and (max-height: 520px) {
+      .workspace { flex-direction: row; }
+      .inspector { flex: 0 0 42%; border-top: 0; border-left: 1px solid var(--line); }
+    }
+    @media (max-width: 649px) and (max-height: 520px) {
+      .workspace { overflow-y: auto; }
+      .stage { flex: 0 0 max(270px, 68dvh); }
+      .inspector { flex: 0 0 max(175px, 40dvh); }
+    }
+    @media (max-height: 520px) { .composer textarea { max-height: 4lh; } }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <header class="app-bar">
+      <div class="brand">
+        <span class="brand-icon" aria-hidden="true">P</span>
+        <strong>Personal Agent</strong>
+        <span class="workspace-name">个人空间</span>
+      </div>
+      <div class="header-controls">
+        <button class="button" type="button" data-action="history">对话历史</button>
+        <button class="button secondary connection" id="connection-button" type="button" data-action="demo" aria-label="原型演示设置"></button>
+        <button class="button primary" type="button" data-action="new-chat">＋ 新对话</button>
+      </div>
+    </header>
+    <main class="workspace">
+      <section class="stage" aria-label="对话工作区">
+        <header class="stage-bar">
+          <button class="button" id="events-toggle" type="button" data-action="toggle-events" aria-controls="events-rail">事件</button>
+          <div class="scope-bar row" id="scope-header"></div>
+          <button class="button" id="tasks-toggle" type="button" data-action="toggle-tasks" aria-controls="tasks-rail">任务</button>
+        </header>
+        <div class="stage-grid" id="stage-grid">
+          <button type="button" class="overlay" id="overlay" data-action="dismiss-drawers" aria-label="关闭侧栏"></button>
+          <aside class="rail events" id="events-rail" aria-label="事件">
+            <div class="segmented" aria-label="事件筛选" id="event-filters">
+              <button type="button" data-action="filter-events" data-value="all" aria-pressed="true">全部</button>
+              <button type="button" data-action="filter-events" data-value="unread" aria-pressed="false">未读 <span id="unread-count"></span></button>
+            </div>
+            <ul class="rail-list" id="event-list"></ul>
+          </aside>
+          <article class="conversation" id="conversation" aria-label="当前对话">
+            <div class="scroll" id="conversation-scroll" tabindex="0"></div>
+            <div class="composer-region">
+              <form class="composer" id="composer">
+                <textarea id="draft" rows="2" aria-label="消息" placeholder="描述要做的事…"></textarea>
+                <div class="compose-tools">
+                  <div class="compose-context">
+                    <small id="compose-target" title="当前消息发送目标"></small>
+                    <div id="compose-reference" hidden></div>
+                  </div>
+                  <div class="compose-buttons">
+                    <span class="status-help" role="status" id="compose-status"></span>
+                    <button type="button" class="button secondary" data-action="stop" id="stop-button" hidden>停止回复</button>
+                    <button type="submit" class="button primary" id="send-button" aria-label="发送消息" title="发送（Ctrl + Enter）" disabled>↑</button>
+                  </div>
+                </div>
+              </form>
+            </div>
+          </article>
+          <aside class="rail tasks" id="tasks-rail" aria-label="用户任务">
+            <div class="segmented" id="task-filters" aria-label="任务筛选">
+              <button type="button" data-action="filter-tasks" data-value="recent" aria-pressed="true">最近</button>
+              <button type="button" data-action="filter-tasks" data-value="archived" aria-pressed="false">归档</button>
+            </div>
+            <ul class="rail-list" id="task-list"></ul>
+            <div class="rail-footer"><button type="button" class="button" data-action="new-task">新建任务</button></div>
+          </aside>
+        </div>
+      </section>
+      <aside class="inspector" id="inspector" aria-label="资源查看器" hidden>
+        <header class="inspector-heading row">
+          <nav class="nav" id="inspector-tabs" aria-label="任务资源"></nav>
+          <button class="icon-button" type="button" data-action="toggle-inspector" aria-label="关闭查看器">×</button>
+        </header>
+        <div class="inspector-context row">
+          <span class="resource-path" id="resource-path"></span>
+          <button class="text-button" id="quote-resource" type="button" data-action="quote-result">引用到对话</button>
+        </div>
+        <div class="inspector-content" id="inspector-content" tabindex="0"></div>
+      </aside>
+    </main>
+  </div>
+  <dialog id="dialog" aria-labelledby="dialog-title">
+    <header class="dialog-header row">
+      <h2 id="dialog-title"></h2>
+      <button type="button" class="icon-button" data-action="close-dialog" aria-label="关闭">×</button>
+    </header>
+    <div id="dialog-body"></div>
+  </dialog>
+
+  <script>
+  'use strict';
+
+  const storageKey = 'personal-ui-prototype-v1';
+  const element = id => document.getElementById(id);
+  const escapeText = value => String(value ?? '').replace(/[&<>"']/g, character => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+  })[character]);
+  const clone = value => JSON.parse(JSON.stringify(value));
+  const id = () => globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  const time = () => new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date());
+
+  function sampleScopes() {
+    const message = (id, role, text, at) => ({ id, role, text, at });
+    return Object.fromEntries([
+      {
+        id: 'license', kind: 'event', title: '求解许可证已恢复', icon: '↻', tone: 'green', source: '计算资源', at: '09:42',
+        state: '待处理', unread: true, summary: '计算节点恢复了可用席位', messages: [
+          message('license-info', 'activity', '计算资源 · 节点 CAE-02 恢复一个可用的求解席位', '09:42'),
+          message('license-answer', 'agent', '求解许可证已经恢复。原有等待记录仍在，可以从这里查看受影响的作业，再决定是否继续。', '09:42')
+        ]
+      },
+      {
+        id: 'quote', kind: 'event', title: '供应商更新了报价', icon: '≋', tone: 'blue', source: '邮件', at: '09:18',
+        state: '待处理', unread: true, summary: '有一份新的材料采购报价', messages: [
+          message('quote-info', 'activity', '邮件 · 收到材料采购报价的新版本', '09:18'),
+          message('quote-answer', 'agent', '供应商发来了修订版报价。你可以在这里要求我比较两版差异，原邮件事件会保留。', '09:19')
+        ]
+      },
+      {
+        id: 'meeting', kind: 'event', title: '周会纪要已整理', icon: '✓', tone: 'purple', source: 'Agent 发现', at: '08:51',
+        state: '已处理', unread: false, summary: '已保留决策和待办', messages: [
+          message('meeting-answer', 'agent', '周会纪要已整理，三项待办保留在这条事件里。', '08:51')
+        ]
+      },
+      {
+        id: 'simulation', kind: 'task', title: '支架强度仿真', icon: '⌗', tone: 'purple',
+        state: '已完成', summary: '工况 B · 求解 R2', artifact: { id: 'simulation-result', version: 'v3', title: '支架强度结果' },
+        messages: [
+          message('sim-user', 'user', '按工况 B 重新跑支架强度仿真。确认最大等效应力低于 250 MPa，并保留结果。', '09:12'),
+          message('sim-check', 'activity', '输入已固定 · 支架模型 v5 · 工况 B · 执行 R2', '09:12'),
+          {
+            ...message('sim-answer', 'agent', '工况 B 已求解完成。最大等效应力为 186.4 MPa，满足 250 MPa 的限制。最大位移为 0.34 mm。\n\n结果已保存，可以展开查看收敛曲线和这次执行的原始记录。', '09:38'),
+            artifact: true
+          }
+        ]
+      },
+      {
+        id: 'budget', kind: 'task', title: '年度预算汇总', icon: '▤', tone: 'blue', state: '进行中', progress: 62,
+        summary: '正在核对部门表格', messages: [
+          message('budget-user', 'user', '汇总各部门的年度预算，把异常项目列出来。', '08:26'),
+          message('budget-agent', 'agent', '已经读取六份预算表，正在核对同名科目和统计口径。', '09:22')
+        ]
+      },
+      {
+        id: 'supplier', kind: 'task', title: '供应商资质复核', icon: '◇', tone: 'amber', state: '待确认',
+        summary: '等你选定复核范围', messages: [
+          message('supplier-user', 'user', '帮我复核三家候选供应商的资质。', '昨天'),
+          message('supplier-agent', 'agent', '找到了三家候选名单。请确认是否同时纳入近期已过期的资质记录。', '昨天')
+        ]
+      },
+      {
+        id: 'old', kind: 'task', title: '上季度交付回顾', icon: '▤', tone: 'green', state: '已完成', archived: true,
+        summary: '已保存复盘材料', messages: [message('old-agent', 'agent', '交付回顾和原始记录都已保存。', '上周')]
+      },
+      {
+        id: 'weekly', kind: 'chat', title: '周报怎么整理', icon: '◌', tone: 'blue',
+        messages: [message('weekly-user', 'user', '项目周报应该包括哪些内容？', '昨天'),
+          message('weekly-agent', 'agent', '可以按交付进度、待确认事项和下周计划组织。每项尽量链接原任务。', '昨天')]
+      }
+    ].map(scope => [scope.id, scope]));
+  }
+
+  function load() {
+    try { return JSON.parse(localStorage.getItem(storageKey)); }
+    catch { return null; }
+  }
+
+  const saved = load();
+  const host = saved?.host ?? { scopes: sampleScopes(), receipts: {}, work: {} };
+  const client = { cache: saved?.cache ?? clone(host.scopes), pending: saved?.pending ?? {}, online: true };
+  const eventDrawer = matchMedia('(max-width: 760px)');
+  const taskDrawer = matchMedia('(max-width: 1200px)');
+  const ui = {
+    focus: saved?.focus ?? 'simulation', viewers: saved?.viewers ?? {}, focusSeq: 0,
+    drafts: saved?.drafts ?? {}, references: saved?.references ?? {}, positions: saved?.positions ?? {}, history: [], disclosures: {},
+    eventFilter: 'all', taskFilter: 'recent', previewOffline: false,
+    leftOpen: !eventDrawer.matches, rightOpen: false, draftScopes: saved?.draftScopes ?? {}
+  };
+  const scroll = element('conversation-scroll');
+  const textarea = element('draft');
+  const timers = new Map();
+  const inFlight = new Set();
+  let currentMount;
+
+  function persist() {
+    try {
+      localStorage.setItem(storageKey, JSON.stringify({
+        host, cache: client.cache, pending: client.pending, focus: ui.focus,
+        drafts: ui.drafts, references: ui.references, viewers: ui.viewers,
+        positions: ui.positions, draftScopes: ui.draftScopes
+      }));
+    } catch { /* File previews can run without browser storage. */ }
+  }
+
+  function view() {
+    return client.cache[ui.focus] ?? ui.draftScopes[ui.focus];
+  }
+
+  function resources(scope) {
+    if (scope.artifact) {
+      const { id, version } = scope.artifact;
+      return [
+        { key: 'report', id: `${id}:report`, version, title: '强度校核报告.md' },
+        { key: 'preview', id: `${id}:convergence`, version, title: '收敛数据.csv' },
+        { key: 'execution', id: `${id}:log`, version, title: '求解日志.txt' }
+      ];
+    }
+    if (scope.kind === 'event') return [{ key: 'source', title: '事件来源.txt' }];
+    if (scope.kind === 'task' && host.scopes[scope.id]) return [{ key: 'execution', title: '任务记录.txt' }];
+    return [];
+  }
+
+  function activeResource(scope = view()) {
+    return resources(scope).find(resource => resource.key === ui.viewers[scope.id]);
+  }
+
+  function syncHost(scopeId) {
+    if (client.online) {
+      const prior = client.cache[scopeId];
+      const scope = clone(host.scopes[scopeId]);
+      client.cache[scopeId] = scope;
+      delete ui.draftScopes[scopeId];
+      for (const request of Object.values(client.pending)) {
+        if (host.receipts[request.id] === scopeId) delete client.pending[request.id];
+      }
+      if (scopeId === ui.focus) {
+        renderTimeline();
+        if (!prior || prior.state !== scope.state || prior.artifact?.version !== scope.artifact?.version) renderInspector();
+        else if (!scope.artifact && activeResource(scope)?.key === 'execution') renderTextResource(scope, activeResource(scope));
+      }
+      renderRails();
+      renderHeader();
+      updateComposer();
+    }
+    persist();
+  }
+
+  function accept(request) {
+    if (host.receipts[request.id]) return;
+    let scope = host.scopes[request.scopeId];
+    if (!scope) {
+      scope = { ...request.draftScope, title: request.draftScope.title || [...request.text].slice(0, 23).join(''),
+        messages: [], summary: '', state: request.draftScope.kind === 'task' ? '进行中' : undefined };
+      host.scopes[scope.id] = scope;
+    }
+    host.receipts[request.id] = scope.id;
+    scope.messages.push({ id: request.id, role: 'user', text: request.text, reference: request.reference, at: request.at, state: 'queued' });
+    host.work[request.id] = { requestId: request.id, scopeId: scope.id, index: 0, state: 'queued' };
+    continueScope(scope.id);
+    syncHost(scope.id);
+  }
+
+  function continueScope(scopeId) {
+    const jobs = Object.values(host.work).filter(work => work.scopeId === scopeId);
+    if (jobs.some(work => work.state === 'running')) return;
+    const next = jobs.find(work => work.state === 'queued');
+    if (!next) return;
+    next.state = 'running';
+    const { messages } = host.scopes[scopeId];
+    const input = messages.find(message => message.id === next.requestId);
+    delete input.state;
+    messages.push({ id: `reply-${next.requestId}`, role: 'agent', text: '', at: time(), state: 'running' });
+    scheduleReply(next);
+  }
+
+  function scheduleReply(work) {
+    if (timers.has(work.requestId)) return;
+    timers.set(work.requestId, setTimeout(() => {
+      timers.delete(work.requestId);
+      if (work.state !== 'running') return;
+      const scope = host.scopes[work.scopeId];
+      const message = scope.messages.find(item => item.id === `reply-${work.requestId}`);
+      const reference = scope.messages.find(item => item.id === work.requestId)?.reference;
+      const parts = scope.kind === 'event'
+        ? ['已把这条回复关联到原事件。', ' 切换去其他任务后，也可以从左侧回到这里查看。']
+        : [reference ? `已引用 ${reference.title} · ${reference.version}。` : '已收到你的补充。',
+          ' 本次回复会保留在当前记录中。'];
+      message.text += parts[work.index++];
+      if (work.index === parts.length) {
+        delete message.state;
+        delete host.work[work.requestId];
+        continueScope(scope.id);
+      } else scheduleReply(work);
+      syncHost(scope.id);
+    }, work.index ? 560 : 520));
+  }
+
+  function drainPending() {
+    if (!client.online) return;
+    for (const request of Object.values(client.pending)) {
+      if (host.receipts[request.id]) {
+        syncHost(host.receipts[request.id]);
+        continue;
+      }
+      if (inFlight.has(request.id)) continue;
+      inFlight.add(request.id);
+      request.state = '发送中';
+      setTimeout(() => {
+        inFlight.delete(request.id);
+        accept(request);
+        if (!client.online && client.pending[request.id]) request.state = '待核对';
+        persist();
+        updateComposer();
+        if (request.scopeId === ui.focus) renderTimeline();
+      }, 350);
+    }
+  }
+
+  function setOnline(online) {
+    client.online = online;
+    if (online) {
+      client.cache = clone(host.scopes);
+      drainPending();
+    }
+    persist();
+    renderAll(false);
+  }
+
+  function railButton(scope) {
+    const details = scope.kind === 'event' ? `${scope.source} · ${scope.at}` : [scope.archived ? '已归档' : scope.state, scope.progress && `${scope.progress}%`].filter(Boolean).join(' · ');
+    return `<li><button type="button" class="rail-item" data-action="open" data-id="${escapeText(scope.id)}" aria-current="${scope.id === ui.focus}">
+      <span class="name">${scope.unread ? '<span class="unread" role="img" aria-label="未读"></span>' : ''}${escapeText(scope.title)}</span>
+      <span class="meta">${escapeText(details)}</span>
+    </button></li>`;
+  }
+
+  function renderRails() {
+    const scopes = Object.values(client.cache);
+    const events = scopes.filter(scope => scope.kind === 'event');
+    const selectedEvents = events.filter(scope => ui.eventFilter === 'all' || scope.unread);
+    const tasks = scopes.filter(scope => scope.kind === 'task' && Boolean(scope.archived) === (ui.taskFilter === 'archived'));
+    element('event-list').innerHTML = selectedEvents.map(railButton).join('') || '<li class="empty-list">没有未读事件</li>';
+    element('task-list').innerHTML = tasks.map(railButton).join('') || '<li class="empty-list">这里还没有任务</li>';
+    element('unread-count').textContent = events.filter(scope => scope.unread).length;
+    for (const button of document.querySelectorAll('#event-filters button')) {
+      button.setAttribute('aria-pressed', String(button.dataset.value === ui.eventFilter));
+    }
+    for (const button of document.querySelectorAll('#task-filters button')) {
+      button.setAttribute('aria-pressed', String(button.dataset.value === ui.taskFilter));
+    }
+  }
+
+  function setRailState() {
+    const eventOverlay = eventDrawer.matches && ui.leftOpen;
+    const taskOverlay = taskDrawer.matches && ui.rightOpen;
+    element('events-rail').hidden = !ui.leftOpen;
+    element('tasks-rail').hidden = !ui.rightOpen;
+    element('events-rail').inert = taskOverlay;
+    element('tasks-rail').inert = eventOverlay;
+    element('conversation').inert = eventOverlay || taskOverlay;
+    element('overlay').classList.toggle('visible', eventOverlay || taskOverlay);
+    element('events-toggle').setAttribute('aria-expanded', String(ui.leftOpen));
+    element('tasks-toggle').setAttribute('aria-expanded', String(ui.rightOpen));
+  }
+
+  function renderHeader() {
+    const scope = view();
+    const header = element('scope-header');
+    const focusedAction = header.contains(document.activeElement) ? document.activeElement.dataset.action : null;
+    const label = scope.kind === 'event' ? scope.source : scope.kind === 'task' ?
+      [scope.summary, scope.archived ? '已归档' : scope.state].filter(Boolean).join(' · ') || '新任务' : '对话';
+    const action = scope.kind === 'task' && scope.state === '已完成' && host.scopes[scope.id]
+      ? `<button type="button" class="button secondary" data-action="archive">${scope.archived ? '恢复任务' : '归档'}</button>` : '';
+    const details = resources(scope).length ? `<button type="button" class="button" data-action="toggle-inspector" aria-controls="inspector" aria-expanded="${Boolean(activeResource(scope))}">查看器</button>` : '';
+    header.innerHTML = `<div class="scope-title">
+      <button type="button" class="icon-button" data-action="back" aria-label="回到上个对象" ${ui.history.length ? '' : 'disabled'}>‹</button>
+      <div class="scope-heading"><h1>${escapeText(scope.title || '新对话')}</h1><p>${escapeText(label)}</p></div>
+    </div><div class="scope-actions">${details}${action}</div>`;
+    if (focusedAction) header.querySelector('[data-action="' + CSS.escape(focusedAction) + '"]')?.focus({ preventScroll: true });
+    const connection = element('connection-button');
+    connection.innerHTML = `<span class="dot ${client.online ? '' : 'offline'}"></span>${client.online ? '原型 · 在线' : '原型 · 离线'}`;
+  }
+
+  const replyPlaceholder = '正在整理回复…';
+
+  const sampleSolveSteps = [
+    ['读取输入', '支架模型 v5 · 工况 B'],
+    ['提交求解', '作业 J-1842 · 执行 R2'],
+    ['登记结果', '强度校核报告 · 产物 v3']
+  ];
+
+  function messageView(scope, message, expanded, previousMessages) {
+    if (message.role === 'activity') {
+      const steps = message.id === 'sim-check' ? sampleSolveSteps : null;
+      const summary = steps ? `工具过程 <span class="process-count">${steps.length} 步</span>` : escapeText(message.text.split(' · ')[0]);
+      const detail = steps ? `<ol class="process-steps">${steps.map(([title, evidence]) => `<li><strong>${escapeText(title)}</strong><span>${escapeText(evidence)}</span></li>`).join('')}</ol>
+        <button type="button" class="file-link process-log" data-action="tab" data-value="execution">查看求解日志</button>` : `<p>${escapeText(message.text)}</p>`;
+      return `<details class="activity" data-activity-id="${escapeText(message.id)}" ${expanded.has(message.id) ? 'open' : ''}><summary>${summary}</summary>${detail}</details>`;
+    }
+    const user = message.role === 'user';
+    const artifact = message.artifact && scope.artifact ? `<div class="file-links">${resources(scope).map(resource =>
+      `<button type="button" class="file-link" data-action="tab" data-value="${resource.key}">${escapeText(resource.title)} ↗</button>`).join('')}</div>` : '';
+    const reference = message.reference ? `<span class="reference-chip">引用 ${escapeText(message.reference.title)} · ${escapeText(message.reference.version)}</span>` : '';
+    const status = ({ running: '正在回复', stopped: '已停止', queued: '已接收 · 排队中' })[message.state] || message.state || message.at;
+    const previous = previousMessages?.get(message.id);
+    const prefix = previous === replyPlaceholder ? '' : previous;
+    const newFragment = !user && prefix !== undefined && message.text?.startsWith(prefix) && message.text.length > prefix.length;
+    const body = newFragment
+      ? `${escapeText(prefix)}<span class="stream-fragment">${escapeText(message.text.slice(prefix.length))}</span>`
+      : escapeText(message.text || replyPlaceholder);
+    const enter = previousMessages && !previousMessages.has(message.id) ? ' enter' : '';
+    return `<div class="message ${user ? 'user' : 'assistant'}${enter}" data-message-id="${escapeText(message.id)}">
+      ${user ? '' : '<div class="agent-icon" aria-label="Agent">P</div>'}
+      <div class="message-body">${reference}<div class="bubble">${body}</div>${artifact}
+      <div class="message-meta">${escapeText(status)}</div></div></div>`;
+  }
+
+  function openDisclosures() {
+    return new Set([...scroll.querySelectorAll('details[open][data-activity-id]')].map(node => node.dataset.activityId));
+  }
+
+  function renderTimeline(restorePosition = false, forceBottom = false) {
+    const scope = view();
+    const expanded = restorePosition ? ui.disclosures[scope.id] ?? new Set() : openDisclosures();
+    const previousMessages = restorePosition ? null : new Map([...scroll.querySelectorAll('[data-message-id]')].map(node =>
+      [node.dataset.messageId, node.querySelector('.bubble').textContent]));
+    const focused = !restorePosition && scroll.contains(document.activeElement) ? document.activeElement : null;
+    const focusedMessage = focused?.closest('[data-message-id]')?.dataset.messageId;
+    const focusedActivity = focused?.closest('[data-activity-id]')?.dataset.activityId;
+    const nearBottom = scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop < 46;
+    const position = restorePosition ? ui.positions[scope.id] : scroll.scrollTop;
+    const pending = Object.values(client.pending).filter(request => request.scopeId === scope.id && !scope.messages.some(message => message.id === request.id));
+    const messages = [...scope.messages, ...pending.map(request => ({
+      id: request.id, role: 'user', text: request.text, reference: request.reference, state: request.state, at: request.at
+    }))];
+    if (messages.length) {
+      scroll.innerHTML = `<div class="content">${messages.map(message => messageView(scope, message, expanded, previousMessages)).join('')}</div>`;
+    } else {
+      scroll.innerHTML = '<div class="empty"><h2>开始对话</h2><p>说说你想完成什么。</p></div>';
+    }
+    scroll.scrollTop = forceBottom || (restorePosition ? position === undefined : nearBottom) ? scroll.scrollHeight : position;
+    if (focusedMessage && focused.dataset.value) {
+      scroll.querySelector('[data-message-id="' + CSS.escape(focusedMessage) + '"] [data-value="' + CSS.escape(focused.dataset.value) + '"]')?.focus({ preventScroll: true });
+    } else if (focusedActivity) {
+      const activity = scroll.querySelector('[data-activity-id="' + CSS.escape(focusedActivity) + '"]');
+      const control = focused.dataset.value ? activity?.querySelector('[data-value="' + CSS.escape(focused.dataset.value) + '"]') : activity?.querySelector('summary');
+      control?.focus({ preventScroll: true });
+    }
+  }
+
+  function clearMount() {
+    if (!currentMount) return;
+    currentMount.abort();
+    currentMount = undefined;
+  }
+
+  function renderInspector() {
+    clearMount();
+    const scope = view();
+    const resource = activeResource(scope);
+    const content = element('inspector-content');
+    element('inspector').hidden = !resource;
+    if (!resource) {
+      content.replaceChildren();
+      return;
+    }
+    element('resource-path').textContent = `${scope.title} / ${resource.title}${resource.version ? ` · ${resource.version}` : ''}`;
+    element('quote-resource').hidden = !resource.id;
+    element('inspector-tabs').innerHTML = resources(scope).map(tab =>
+      `<button type="button" data-action="tab" data-value="${tab.key}" aria-pressed="${resource.key === tab.key}">${escapeText(tab.title)}</button>`).join('');
+    if (resource.key === 'preview') renderPreview(resource);
+    else if (resource.key === 'report') renderReport(resource);
+    else renderTextResource(scope, resource);
+  }
+
+  function renderReport(resource) {
+    element('inspector-content').innerHTML = `<article class="document-page resource-enter" aria-label="强度校核报告">
+      <small>工况 B · 执行 R2 · ${escapeText(resource.version)}</small>
+      <h2>支架强度校核</h2>
+      <p>模型 v5 在工况 B 下的峰值等效应力为 <strong>186.4 MPa</strong>，低于 250 MPa 的限值，余量为 63.6 MPa。最大位移为 0.34 mm。</p>
+      <h3>计算结果</h3>
+      <table><thead><tr><th scope="col">指标</th><th scope="col">计算值</th><th scope="col">校核条件</th></tr></thead><tbody>
+        <tr><td>最大等效应力</td><td>186.4 MPa</td><td>≤ 250 MPa</td></tr>
+        <tr><td>最大位移</td><td>0.34 mm</td><td>记录</td></tr>
+      </tbody></table>
+      <h3>计算依据</h3>
+      <p>本次执行固定使用模型 v5 与工况 B。结果引用同一轮求解的收敛记录。</p>
+      <p><button class="file-link" type="button" data-action="tab" data-value="preview">收敛数据.csv ↗</button></p>
+    </article>`;
+  }
+
+  function renderTextResource(scope, resource) {
+    let text;
+    if (resource.key === 'source') {
+      text = [`${scope.source} · ${scope.at}`, '', scope.title, '', ...scope.messages.filter(message => message.role === 'activity').map(message => message.text)].join('\n');
+    } else if (scope.id === 'simulation') {
+      text = '09:12  INPUT   model=v5   case=B\n09:12  SUBMIT  run=R2     job=J-1842\n09:38  SOLVE   converged\n09:38  RESULT  stress=186.4 MPa   displacement=0.34 mm\n09:38  RECORD  artifact=v3';
+    } else {
+      text = [`${scope.title} · ${scope.state}`, '', ...scope.messages.map(message => `${message.at}  ${message.text}`)].join('\n');
+    }
+    element('inspector-content').innerHTML = `<pre class="log-content">${escapeText(text)}</pre>`;
+  }
+
+  const convergence = [29, 84, 118, 151, 169, 180, 184, 186.4];
+
+  function renderPreview(resource) {
+    const scope = view();
+    const content = element('inspector-content');
+    const mount = new AbortController();
+    currentMount = mount;
+    const generation = ui.focusSeq;
+    content.innerHTML = '<section class="data-view" aria-live="polite">正在加载收敛数据…</section>';
+    const timer = setTimeout(() => {
+      if (mount.signal.aborted || generation !== ui.focusSeq || activeResource(scope)?.version !== resource.version) return;
+      const raw = ['迭代步,等效应力 (MPa)', ...convergence.map((value, index) => `${index + 1},${value}`)].join('\n');
+      if (ui.previewOffline) {
+        content.innerHTML = `<section class="data-view resource-enter"><p role="status">曲线暂不可用，显示原始数据。</p><pre>${escapeText(raw)}</pre></section>`;
+      } else {
+        content.innerHTML = `<section class="data-view resource-enter"><h2>等效应力收敛曲线</h2><p>工况 B · 最终值 186.4 MPa</p><canvas id="result-chart" role="img" aria-label="等效应力收敛曲线，最终值 186.4 MPa"></canvas><details><summary>原始数据</summary><pre>${escapeText(raw)}</pre></details></section>`;
+        drawChart();
+      }
+    }, 240);
+    mount.signal.addEventListener('abort', () => clearTimeout(timer), { once: true });
+  }
+
+  function drawChart() {
+    const canvas = element('result-chart');
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    const width = canvas.clientWidth;
+    const height = canvas.clientHeight;
+    const scale = devicePixelRatio || 1;
+    canvas.width = width * scale;
+    canvas.height = height * scale;
+    ctx.scale(scale, scale);
+    const left = 36, right = width - 14, top = 19, base = height - 24;
+    const palette = getComputedStyle(document.documentElement);
+    ctx.font = '11px Segoe UI, sans-serif';
+    ctx.fillStyle = palette.getPropertyValue('--muted').trim();
+    ctx.fillText('MPa', 2, 12);
+    for (const value of [0, 50, 100, 150, 200, 250]) {
+      const y = base - value / 250 * (base - top);
+      ctx.fillText(String(value), 2, y + 4);
+      ctx.strokeStyle = palette.getPropertyValue('--line').trim();
+      ctx.beginPath(); ctx.moveTo(left, y); ctx.lineTo(right, y); ctx.stroke();
+    }
+    const points = convergence.map((value, index) => [left + index / (convergence.length - 1) * (right - left), base - value / 250 * (base - top)]);
+    const gradient = ctx.createLinearGradient(0, top, 0, base);
+    gradient.addColorStop(0, '#9fb8ff66'); gradient.addColorStop(1, '#b3e3e50a');
+    ctx.beginPath(); ctx.moveTo(left, base);
+    for (const point of points) ctx.lineTo(...point);
+    ctx.lineTo(right, base); ctx.closePath(); ctx.fillStyle = gradient; ctx.fill();
+    ctx.beginPath(); ctx.moveTo(...points[0]);
+    for (const point of points.slice(1)) ctx.lineTo(...point);
+    ctx.strokeStyle = palette.getPropertyValue('--accent').trim(); ctx.lineWidth = 2; ctx.stroke();
+    ctx.fillStyle = palette.getPropertyValue('--muted').trim(); ctx.fillText('迭代步', Math.max(left, right - 33), height - 4);
+  }
+
+  function updateComposer() {
+    const scope = view();
+    const reference = ui.references[scope.id];
+    const referenceBox = element('compose-reference');
+    referenceBox.hidden = !reference;
+    referenceBox.innerHTML = reference ? `<button type="button" class="reference-chip" data-action="remove-reference" aria-label="移除引用">${escapeText(reference.title)} · ${escapeText(reference.version)} ×</button>` : '';
+    element('compose-target').textContent = scope.title || '普通会话';
+    element('send-button').disabled = !textarea.value.trim();
+    const active = client.online && scope.messages.find(message => message.role === 'agent' && message.state === 'running');
+    const phase = active ? (active.text ? 'writing' : 'thinking') : 'idle';
+    element('composer').dataset.phase = phase;
+    element('stop-button').hidden = !active;
+    const count = Object.keys(client.pending).length;
+    const notice = element('compose-status');
+    notice.dataset.tone = client.online ? (active ? 'active' : '') : 'warning';
+    if (!client.online) notice.textContent = `已断线 · ${count} 条待发或待核对`;
+    else if (active) notice.textContent = phase === 'thinking' ? '思考中' : '回复中';
+    else notice.textContent = count ? `${count} 条消息等待确认` : '';
+    notice.title = notice.textContent;
+  }
+
+  function renderAll(restorePosition) {
+    renderRails();
+    setRailState();
+    renderHeader();
+    renderTimeline(restorePosition);
+    renderInspector();
+    updateComposer();
+  }
+
+  function openScope(scopeId, remember = true) {
+    if (!client.cache[scopeId] && !ui.draftScopes[scopeId]) return;
+    if (eventDrawer.matches) ui.leftOpen = false;
+    if (taskDrawer.matches) ui.rightOpen = false;
+    if (scopeId === ui.focus) { setRailState(); scroll.focus({ preventScroll: true }); return; }
+    ui.positions[ui.focus] = scroll.scrollTop;
+    ui.disclosures[ui.focus] = openDisclosures();
+    ui.drafts[ui.focus] = textarea.value;
+    if (remember) ui.history.push(ui.focus);
+    ui.focus = scopeId;
+    ui.focusSeq++;
+    textarea.value = ui.drafts[scopeId] || '';
+    if (client.online && view().kind === 'event' && view().unread) {
+      view().unread = false;
+      host.scopes[scopeId].unread = false;
+    }
+    renderAll(true);
+    scroll.focus({ preventScroll: true });
+    persist();
+  }
+
+  function newScope(kind, title = '') {
+    const scopeId = id();
+    ui.draftScopes[scopeId] = { id: scopeId, kind, title, messages: [], icon: kind === 'task' ? '◇' : '◌', tone: 'purple' };
+    openScope(scopeId);
+    textarea.focus();
+  }
+
+  function setTab(tab) {
+    if (!resources(view()).some(resource => resource.key === tab)) return;
+    ui.viewers[ui.focus] = tab;
+    renderHeader();
+    renderInspector();
+    const activeTab = document.querySelector('#inspector-tabs [data-value="' + tab + '"]');
+    activeTab.focus({ preventScroll: true });
+    if (activeTab.getBoundingClientRect().bottom > innerHeight) activeTab.scrollIntoView({ block: 'nearest' });
+    persist();
+  }
+
+  function stopReply() {
+    const work = Object.values(host.work).find(item => item.scopeId === ui.focus && item.state === 'running');
+    if (!work || !client.online) return;
+    clearTimeout(timers.get(work.requestId));
+    timers.delete(work.requestId);
+    const message = host.scopes[work.scopeId].messages.find(item => item.id === `reply-${work.requestId}`);
+    message.state = 'stopped';
+    if (!message.text) message.text = '本轮回复已停止。';
+    delete host.work[work.requestId];
+    continueScope(work.scopeId);
+    syncHost(work.scopeId);
+  }
+
+  function archiveTask() {
+    const scope = host.scopes[ui.focus];
+    if (!scope || scope.state !== '已完成') return;
+    if (!client.online) {
+      element('compose-status').textContent = '恢复连接后可归档或恢复任务。';
+      return;
+    }
+    scope.archived = !scope.archived;
+    ui.taskFilter = scope.archived ? 'archived' : 'recent';
+    syncHost(scope.id);
+  }
+
+  function openDialog(title, content) {
+    element('dialog-title').textContent = title;
+    element('dialog-body').innerHTML = content;
+    if (!element('dialog').open) element('dialog').showModal();
+  }
+
+  const actions = {
+    'toggle-events': () => {
+      ui.leftOpen = !ui.leftOpen;
+      if (eventDrawer.matches && ui.leftOpen) ui.rightOpen = false;
+      setRailState();
+      if (!ui.leftOpen) element('events-toggle').focus();
+      else if (eventDrawer.matches) document.querySelector('#event-filters button').focus();
+    },
+    'toggle-tasks': () => {
+      ui.rightOpen = !ui.rightOpen;
+      if (eventDrawer.matches && ui.rightOpen) ui.leftOpen = false;
+      setRailState();
+      if (!ui.rightOpen) element('tasks-toggle').focus();
+      else if (taskDrawer.matches) document.querySelector('#task-filters button').focus();
+    },
+    'dismiss-drawers': () => {
+      const button = ui.rightOpen ? 'tasks-toggle' : 'events-toggle';
+      if (eventDrawer.matches) ui.leftOpen = false;
+      if (taskDrawer.matches) ui.rightOpen = false;
+      setRailState();
+      element(button).focus();
+    },
+    'toggle-inspector': () => {
+      if (activeResource()) delete ui.viewers[ui.focus];
+      else return setTab(resources(view())[0]?.key);
+      renderHeader();
+      renderInspector();
+      document.querySelector('#scope-header [data-action="toggle-inspector"]')?.focus();
+      persist();
+    },
+    'filter-events': button => { ui.eventFilter = button.dataset.value; renderRails(); },
+    'filter-tasks': button => { ui.taskFilter = button.dataset.value; renderRails(); },
+    open: button => { element('dialog').close(); openScope(button.dataset.id); },
+    back: () => { if (ui.history.length) openScope(ui.history.pop(), false); },
+    tab: button => setTab(button.dataset.value),
+    'quote-result': () => {
+      const resource = activeResource();
+      if (!resource?.id) return;
+      if (element('conversation').inert) actions['dismiss-drawers']();
+      ui.references[ui.focus] = { id: resource.id, version: resource.version, title: resource.title };
+      updateComposer();
+      textarea.focus();
+      persist();
+    },
+    'remove-reference': () => { delete ui.references[ui.focus]; updateComposer(); textarea.focus(); persist(); },
+    'new-chat': () => newScope('chat'),
+    'new-task': () => openDialog('新建任务', '<form id="new-task-form"><label class="dialog-field">任务名称<input name="title" required maxlength="48" placeholder="例如：复核设计变更"></label><div class="dialog-controls"><button class="button primary" type="submit">继续</button></div></form>'),
+    history: () => {
+      const chats = Object.values(client.cache).filter(scope => scope.kind === 'chat');
+      const drafts = Object.values(ui.draftScopes).filter(scope => ui.drafts[scope.id]?.trim() ||
+        Object.values(client.pending).some(request => request.scopeId === scope.id));
+      const entries = [
+        ...drafts.map(scope => {
+          const text = ui.drafts[scope.id]?.trim() || Object.values(client.pending).find(request => request.scopeId === scope.id)?.text || '';
+          return { id: scope.id, label: `草稿 · ${scope.title || [...text].slice(0, 24).join('') || '新对话'}` };
+        }),
+        ...chats.map(scope => ({ id: scope.id, label: scope.title }))
+      ];
+      openDialog('对话历史', `<div class="dialog-list">${entries.map(entry => `<button type="button" class="button secondary" data-action="open" data-id="${escapeText(entry.id)}">${escapeText(entry.label)}</button>`).join('')}</div>`);
+    },
+    'close-dialog': () => element('dialog').close(),
+    demo: () => openDialog('原型演示设置', `<div class="dialog-list">
+      <button type="button" class="button secondary" data-action="toggle-network">${client.online ? '模拟断线' : '恢复连接'}</button>
+      <button type="button" class="button secondary" data-action="toggle-preview">${ui.previewOffline ? '恢复预览组件' : '模拟预览组件不可用'}</button>
+    </div>`),
+    'toggle-network': () => { element('dialog').close(); setOnline(!client.online); },
+    'toggle-preview': () => { element('dialog').close(); ui.previewOffline = !ui.previewOffline; renderInspector(); },
+    stop: stopReply,
+    archive: archiveTask
+  };
+
+  document.addEventListener('click', event => {
+    const button = event.target.closest('button[data-action]');
+    if (button) actions[button.dataset.action]?.(button);
+  });
+  document.addEventListener('submit', event => {
+    if (event.target.id !== 'new-task-form') return;
+    event.preventDefault();
+    const title = new FormData(event.target).get('title').trim();
+    if (!title) return;
+    element('dialog').close();
+    newScope('task', title);
+  });
+  element('composer').addEventListener('submit', event => {
+    event.preventDefault();
+    const text = textarea.value.trim();
+    if (!text || element('conversation').inert) return;
+    const request = { id: id(), workspaceId: 'personal', scopeId: ui.focus, focusSeq: ui.focusSeq, text, at: time(),
+      draftScope: ui.draftScopes[ui.focus], reference: ui.references[ui.focus], state: client.online ? '发送中' : '待发送' };
+    client.pending[request.id] = request;
+    textarea.value = '';
+    delete ui.drafts[ui.focus];
+    delete ui.references[ui.focus];
+    persist();
+    renderTimeline(false, true);
+    updateComposer();
+    drainPending();
+  });
+  textarea.addEventListener('input', () => { ui.drafts[ui.focus] = textarea.value; persist(); updateComposer(); });
+  textarea.addEventListener('keydown', event => {
+    if (event.key === 'Enter' && (event.ctrlKey || event.metaKey) && !event.isComposing) {
+      event.preventDefault();
+      element('composer').requestSubmit();
+    }
+  });
+  eventDrawer.addEventListener('change', event => { if (event.matches) ui.leftOpen = false; setRailState(); });
+  taskDrawer.addEventListener('change', event => { if (event.matches) ui.rightOpen = false; setRailState(); });
+  window.addEventListener('resize', drawChart);
+
+  if (!view()) ui.focus = 'simulation';
+  textarea.value = ui.drafts[ui.focus] || '';
+  for (const work of Object.values(host.work)) if (work.state === 'running') scheduleReply(work);
+  renderAll(true);
+  drainPending();
+  </script>
+</body>
+</html>

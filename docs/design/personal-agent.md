@@ -113,6 +113,8 @@ sequenceDiagram
 
 ## 1. 三栏怎么联动
 
+前端实现、Client SDK 接入和插件查看方案见 [Personal UI 技术设计](personal-ui.md)。可操作样式与交互见[工作台原型](personal-ui-prototype.html)。
+
 ```mermaid
 flowchart LR
     L["左侧 · 事件<br/>外部发现、Agent 主动发现和提醒<br/>来源 · 时间 · 处理状态"]

@@ -45,13 +45,13 @@ importers:
         specifier: 5.9.3
         version: 5.9.3
 
-  packages/execution-sdk:
+  packages/client-sdk:
     devDependencies:
       typescript:
         specifier: 5.9.3
         version: 5.9.3
 
-  packages/client-sdk:
+  packages/execution-sdk:
     devDependencies:
       typescript:
         specifier: 5.9.3
@@ -89,6 +89,12 @@ importers:
       koffi:
         specifier: 2.14.1
         version: 2.14.1
+
+  packages/personal-ui:
+    dependencies:
+      '@personal-agent/client-sdk':
+        specifier: workspace:*
+        version: link:../client-sdk
 
   packages/protocol:
     dependencies:

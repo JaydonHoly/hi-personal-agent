@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>模型设置 · Personal Agent</title>
+  <link rel="stylesheet" href="/style.css">
+  <script type="importmap"><!-- SDK_IMPORT_MAP --></script>
+  <script type="module" src="/app/settings/model.js"></script>
+</head>
+<body>
+  <div class="app">
+    <header class="app-bar">
+      <div class="brand"><span class="brand-icon" aria-hidden="true">P</span><strong>Personal Agent</strong></div>
+      <a class="button secondary" href="/">返回工作台</a>
+    </header>
+    <main class="settings-page">
+      <section class="settings-panel">
+        <h1>模型设置</h1>
+        <p class="settings-note">为当前工作空间配置 OpenAI 兼容模型。</p>
+        <form id="model-unlock">
+          <label class="dialog-field" for="management-token">Host 管理令牌</label>
+          <input id="management-token" type="password" required minlength="24" maxlength="200" autocomplete="off" aria-describedby="token-info">
+          <p id="token-info" class="settings-note">管理令牌来自 Host 的私有配置，仅在此页面使用。</p>
+          <button class="button primary" id="model-read" type="submit" disabled>读取设置</button>
+        </form>
+        <form id="model-settings" hidden>
+          <label class="dialog-field" for="model-base">API 地址</label>
+          <input id="model-base" type="url" required maxlength="2048" spellcheck="false" placeholder="https://example.com/v1">
+          <label class="dialog-field" for="model-name">模型名</label>
+          <input id="model-name" required maxlength="256" spellcheck="false">
+          <label class="dialog-field" for="model-secret">API Key</label>
+          <input id="model-secret" type="password" maxlength="4096" autocomplete="off" aria-describedby="secret-info">
+          <p id="secret-info" class="settings-note"></p>
+          <div class="settings-actions">
+            <button class="button primary" id="model-save" type="submit">保存设置</button>
+            <button class="button secondary" id="model-reload" type="button">重新读取</button>
+          </div>
+        </form>
+        <p id="model-status" class="settings-status" role="status"></p>
+      </section>
+    </main>
+  </div>
+</body>
+</html>

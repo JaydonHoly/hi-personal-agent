@@ -30,6 +30,9 @@ function bounded<T>(check: (input: unknown) => T): (input: unknown) => T {
   };
 }
 const refs = array(obj({ kind: literal('input', 'event', 'task', 'artifact'), id, versionId: id }, ['kind', 'id']));
+export const validateModelWrite = validate<{ baseURL: string; name: string; apiKey?: string; expectedRevision: string }>(
+  obj({ baseURL: string(2048), name: string(256), apiKey: string(4096),
+    expectedRevision: { type: 'string', pattern: '^[0-9a-f]{64}$' } }, ['baseURL', 'name', 'expectedRevision']));
 const command = { commandId: id };
 const lease = { ...command, attemptId: id, leaseToken: string(256) };
 const reconciliation = obj({ attemptId: lease.attemptId, leaseToken: lease.leaseToken });

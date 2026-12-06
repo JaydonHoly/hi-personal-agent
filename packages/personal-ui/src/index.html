@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>Personal Agent · 工作台</title>
+  <link rel="stylesheet" href="/style.css">
+  <script type="importmap"><!-- SDK_IMPORT_MAP --></script>
+  <script type="module" src="/app/main.js"></script>
+</head>
+<body>
+  <div class="app">
+    <header class="app-bar">
+      <div class="brand"><span class="brand-icon" aria-hidden="true">P</span><strong>Personal Agent</strong></div>
+      <div class="header-controls">
+        <button class="button connection" id="connection" type="button" title="重新连接"><span class="dot offline"></span><span>正在连接</span></button>
+        <a class="button" href="/model-settings.html">模型设置</a>
+        <button class="button primary" id="new-chat" type="button">＋ 新对话</button>
+      </div>
+    </header>
+    <main class="workspace">
+      <section class="stage" aria-label="对话工作区">
+        <header class="stage-bar">
+          <button class="button" id="events-toggle" type="button" aria-controls="events-rail">事件</button>
+          <div class="scope-bar row">
+            <div class="scope-title row">
+              <button class="icon-button" id="back" type="button" aria-label="返回" disabled>‹</button>
+              <div class="scope-heading"><h1 id="scope-title">新对话</h1><p id="scope-kind">本机草稿</p></div>
+            </div>
+            <div class="scope-actions"><button class="button" id="history" type="button">对话历史</button></div>
+          </div>
+          <button class="button" id="tasks-toggle" type="button" aria-controls="tasks-rail">任务</button>
+        </header>
+        <div class="stage-grid">
+          <button class="overlay" id="overlay" type="button" aria-label="关闭侧栏" hidden></button>
+          <aside class="rail events" id="events-rail" aria-label="事件" hidden>
+            <div class="segmented" id="event-filters" aria-label="事件筛选">
+              <button type="button" data-filter="" aria-pressed="true">全部</button>
+              <button type="button" data-filter="unread" aria-pressed="false">未读</button>
+            </div>
+            <ul class="rail-list" id="event-list"></ul>
+          </aside>
+          <article class="conversation" id="conversation" aria-label="当前对话">
+            <div class="scroll" id="conversation-scroll" tabindex="0">
+              <div class="content" id="timeline"></div>
+            </div>
+            <div class="composer-region">
+              <button class="button secondary latest" id="latest" type="button" hidden>回到最新 ↓</button>
+              <form class="composer" id="composer">
+                <textarea id="draft" rows="2" aria-label="消息" placeholder="描述要做的事…" maxlength="16384"></textarea>
+                <div class="compose-tools">
+                  <div class="compose-context">
+                    <small id="compose-target" title="当前消息发送目标">新对话</small>
+                    <div id="compose-reference"></div>
+                  </div>
+                  <div class="compose-buttons">
+                    <span class="status-help" role="status" id="compose-status"></span>
+                    <div id="task-controls"></div>
+                    <button class="button secondary" id="stop" type="button" hidden>停止回复</button>
+                    <button class="button primary" id="send" type="submit" aria-label="发送消息" title="发送（Ctrl + Enter）" disabled>↑</button>
+                  </div>
+                </div>
+              </form>
+            </div>
+          </article>
+          <aside class="rail tasks" id="tasks-rail" aria-label="用户任务" hidden>
+            <div class="segmented" id="task-filters" aria-label="任务筛选">
+              <button type="button" data-filter="recent" aria-pressed="true">最近</button>
+              <button type="button" data-filter="archived" aria-pressed="false">归档</button>
+            </div>
+            <ul class="rail-list" id="task-list"></ul>
+            <div class="rail-footer"><button class="button" id="new-task" type="button">新建任务</button></div>
+          </aside>
+        </div>
+      </section>
+      <aside class="inspector" id="inspector" aria-label="资源查看器" hidden>
+        <header class="inspector-heading row">
+          <nav class="nav" id="inspector-tabs" aria-label="当前对象的资源"></nav>
+          <button class="icon-button" id="close-inspector" type="button" aria-label="关闭查看器">×</button>
+        </header>
+        <div class="inspector-context row">
+          <span class="resource-path" id="resource-path"></span>
+          <button class="text-button" id="quote-resource" type="button" hidden>引用到对话</button>
+        </div>
+        <div class="inspector-content" id="inspector-content" tabindex="0"></div>
+      </aside>
+    </main>
+  </div>
+  <dialog id="dialog" aria-labelledby="dialog-title">
+    <header class="dialog-header row">
+      <h2 id="dialog-title"></h2>
+      <button class="icon-button" id="close-dialog" type="button" aria-label="关闭">×</button>
+    </header>
+    <div id="dialog-body"></div>
+  </dialog>
+</body>
+</html>

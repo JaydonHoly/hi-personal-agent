@@ -98,6 +98,8 @@ Agent 的正文沿用 `turn_chunks`。Bash 工作的 `turnId` 和 `callRef` 保�
 
 管理前缀 `/runtime/v1/workspaces/{workspaceId}` 下的 `GET /config/credentials` 返回脱敏的绑定状态。`PUT /config/credentials/{credentialRef}` 用 `{ connectorId, extensionId, apiKey }` 登记或轮换。配置引用的工作空间、连接和扩展保持固定。运行时凭据由扩展 SDK 在工作领取和连接授权范围内读取。
 
+内置 Agent 的模型设置使用同一管理前缀下的 `GET /config/model` 和 `PUT /config/model`。读取返回保存的地址、模型名、凭据是否存在、修订标识及是否需要重启。写入携带 `expectedRevision`、`baseURL`、`name` 及可选的 `apiKey`。首次设置或更换接口来源时提供密钥。宿主原子写入待启用配置及其独立连接身份，重启时加载该连接和凭据。重启前继续使用已加载的模型及其凭据。绑定到先前模型的回复在切换后按原身份结束，界面提示重新发送。已启用的外部 Agent 在重启时保留其能力路由。
+
 ## 不同任务的执行位置
 
 | 工作类型 | 执行位置与目录 |

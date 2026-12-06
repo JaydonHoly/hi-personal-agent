@@ -487,6 +487,9 @@ test('Execution SDK resumes the original job, retries artifact reads and fences 
   const jobPath = '/jobs/' + recovery.existingOperation.externalRef;
   assert.equal(await (await native(jobPath)).text(), 'completed');
   assert.equal((await receipt(permit, 'recovered', { externalRef, outcome: 'SUCCEEDED', effect: 'APPLIED' })).status, 'RESOLVED');
+  const trace = (await f.api(`/runs/${original.runId}/trace`)).data.items;
+  const evidence = trace.find(entry => entry.operationId === permit.operationId && entry.data.status === 'RESOLVED');
+  assert.deepEqual(evidence?.data, { status: 'RESOLVED', outcome: 'SUCCEEDED', effect: 'APPLIED', externalRef, evidenceRef: 'recovered' });
 
   const retrieval = await claim();
   assert.equal(retrieval.spec.action, 'fetch');

@@ -7,6 +7,7 @@
     { "path": "./packages/gateway-sdk" },
     { "path": "./packages/agent-sdk" },
     { "path": "./packages/client-sdk" },
+    { "path": "./packages/personal-ui" },
     { "path": "./packages/builtin" },
     { "path": "./packages/channel-gateway" },
     { "path": "./packages/host" }
