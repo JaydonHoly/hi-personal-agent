@@ -219,6 +219,7 @@ export async function fixture(t, { extensions = true, limits = {}, extraWorkspac
   configure?.(config);
   await start();
   return { config, directory, connectorA, connectorB, receiptToken, api, runtime, extensionCommand, activate, ready, action, restart,
+    baseUrl: () => `http://127.0.0.1:${host.port}`,
     journalDirectory: join(config.dataDirectory, 'workspaces', workspaceId),
     epoch: () => epoch, command: (type, args, extra) => api('/commands', { method: 'POST', payload: { commandId: randomUUID(), type, args, ...extra } }) };
 }

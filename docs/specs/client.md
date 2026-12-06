@@ -40,7 +40,8 @@ export type InputReceipt = Readonly<{
   boundScopeId?: string; boundTaskId?: string; boundWorkspaceId?: string;
 }>;
 export type CommandReceipt = Readonly<{
-  commandId: string; status: 'APPLIED' | 'ACCEPTED'; version?: string; changeSeq?: string;
+  commandId: string; status: 'APPLIED' | 'ACCEPTED'; targetId?: string; version?: string; changeSeq?: string;
+  linkId?: string; pairCode?: string;
 }>;
 export type Pending = Readonly<{ scope: ClientScope; streamEpoch?: string } & (
   | { kind: 'input'; input: Input; focus: Focus }
@@ -59,22 +60,29 @@ export type StreamFrame<T> =
   | { kind: 'opened' }
   | { kind: 'change'; cursor: Cursor; change: Change<T> }
   | { kind: 'reset-required' }
+  | { kind: 'too-large' }
   | { kind: 'closed'; reason: 'unavailable' | 'unauthenticated' | 'forbidden'; retryAfterMs?: number };
 
 export type ServerResult<T> =
   | { kind: 'ok'; value: T }
   | { kind: 'rejected'; code: string; currentVersion?: string }
   | { kind: 'unavailable'; retryAfterMs?: number }
-  | { kind: 'unknown' };
+  | { kind: 'unknown'; retryAfterMs?: number };
 
 export interface ClientPort<Board, Page, Delta> {
   workbench(scope: ClientScope, signal: AbortSignal): Promise<ServerResult<Snapshot<Board>>>;
-  query(scope: ClientScope, request: Query, signal: AbortSignal): Promise<ServerResult<Snapshot<Page>>>;
+  query(scope: ClientScope, request: Query, signal: AbortSignal, floor?: Cursor): Promise<ServerResult<Snapshot<Page>>>;
   submitInput(pending: Pending & { kind: 'input' }, signal: AbortSignal): Promise<ServerResult<InputReceipt>>;
   inputStatus(scope: ClientScope, inputId: string, signal: AbortSignal): Promise<ServerResult<InputReceipt>>;
   command(pending: Pending & { kind: 'command' }, signal: AbortSignal): Promise<ServerResult<CommandReceipt>>;
-  reportFocus(scope: ClientScope, focus: Focus, signal: AbortSignal): Promise<ServerResult<Focus>>;
+  reportFocus(scope: ClientScope, focus: Focus, signal: AbortSignal, streamEpoch?: string):
+    Promise<ServerResult<Focus & { expiresAt?: string }>>;
   openChanges(scope: ClientScope, after: Cursor, signal: AbortSignal): AsyncIterable<StreamFrame<Delta>>;
+  download?(scope: ClientScope, versionId: string, sink: WritableStream<Uint8Array>,
+    signal: AbortSignal): Promise<ServerResult<void>>;
+  queryObjectKey?(query: Query): string | undefined;
+  affectsQuery?(query: Query, change: Change<Delta>, snapshot?: Snapshot<Page>): boolean;
+  mergeQuery?(query: Query, snapshot: Snapshot<Page>, changes: readonly Change<Delta>[]): Snapshot<Page> | undefined;
 }
 
 export interface PendingStore {
@@ -85,29 +93,35 @@ export interface PendingStore {
 
 export type Connection = 'IDLE' | 'RESTORING' | 'CATCHING_UP' | 'LIVE' | 'BACKOFF' | 'PAUSED';
 export type Submission = 'QUEUED' | 'SENDING' | 'VERIFYING' | 'CONFIRMED' | 'REJECTED' | 'NEEDS_REVIEW';
-export type ClientNotice<Board, Delta> =
+export type ClientNotice<Board, Delta, Page = unknown> =
   | { kind: 'connection'; state: Connection }
   | { kind: 'workbench'; snapshot: Snapshot<Board> }
+  | { kind: 'query'; query: Query; focus: Focus; result: ServerResult<Snapshot<Page>> }
   | { kind: 'changes'; items: readonly Change<Delta>[]; appliedThrough: Cursor }
+  | { kind: 'invalidated'; code: string; objectKey?: string; query?: Query }
+  | { kind: 'sync-error'; code: string }
   | { kind: 'submission'; request: Pending; state: Submission; code?: string;
       receipt?: InputReceipt | CommandReceipt };
 
-export declare function createClient<Board, Page, Delta>(options: {
-  transport: ClientPort<Board, Page, Delta>; pendingStore?: PendingStore;
-}): {
+export declare function createClient<Board, Page, Delta>(options: ClientOptions<Board, Page, Delta>): {
   open(scope: ClientScope, focus: Focus): Promise<void>;
   setFocus(focus: Focus): void;
   send(input: Input): Promise<Submission>;
   command(command: Command): Promise<Submission>;
   query(request: Query, options?: { signal?: AbortSignal; priority?: 'visible' | 'prefetch' }): Promise<ServerResult<Snapshot<Page>>>;
-  subscribe(listener: (notice: ClientNotice<Board, Delta>) => void): () => void;
+  download(versionId: string, sink: WritableStream<Uint8Array>,
+    options?: ReadOptions): Promise<ServerResult<void>>;
+  subscribe(listener: (notice: ClientNotice<Board, Delta, Page>) => void): () => void;
   mount(scope: MountScope, port: UiPort, renderer: Renderer, signal?: AbortSignal): Promise<MountResult>;
   restore(): Promise<void>;
   close(): void;
+  stats(): ClientStats;
 };
 ```
 
 ### 传输与接入
+
+包入口 `@personal-agent/client-sdk` 接收注入端口。子入口 `@personal-agent/client-sdk/http` 提供 `createHttpTransport`。可选的 `ClientOptions` 包含 `pendingStore`、预算覆盖、控制命令登记、当前对象查询映射和挂载命令绑定。调用方的本地存储按主体、工作空间、写入种类与请求身份原子更新，保留请求原视图。SDK 只在匹配的授权代次下激活待发记录。
 
 | 端口 | Personal Agent 映射 |
 | --- | --- |
@@ -119,9 +133,11 @@ export declare function createClient<Board, Page, Delta>(options: {
 
 SDK 核心依赖上述端口。HTTP 适配器遵守公开协议和当前工作空间地址。产品包提供身份、浏览器持久化策略和页面渲染。关闭或切换工作空间后，以连接代次隔离迟到的异步工作。
 
+传输可实现 `queryObjectKey` 归一对象身份，并通过 `affectsQuery` 声明变更与页的依赖。显式对象身份须与传输的查询寻址匹配。可实现 `mergeQuery` 将覆盖点之后的增量合入一页，合并函数返回该页新覆盖点。合并不可用时 SDK 使该页失效，按预算重读。对象读取被明确拒绝时，清理该对象的页、在途读取和挂载。页请求的 `floor` 表示请求开始前已知的应用游标。HTTP 适配器仅对没有快照序号的权威读取使用它作为覆盖下界。工作台和变更流决定当前工作空间代次。
+
 ## 发送和同步状态机
 
-调用方为用户的发送动作分配 `inputId` 并立即回显原文。SDK 先保存本地待发记录，再发网络请求。有当前可信工作空间代次时固定该代次。首次离线发送尚无代次时等待受信快照，首次发送前绑定该代次一次。已绑定请求始终保留原代次。更新焦点、重试和重连都使用原请求内容。
+调用方为用户的发送动作分配 `inputId` 并立即回显原文。SDK 先保存本地待发记录，再发网络请求。有当前可信工作空间代次时固定该代次。重建该工作空间时保留最后已知代次，写入等待受信快照。首次离线发送尚无代次时等待受信快照，首次发送前绑定该代次一次。已绑定请求始终保留原代次。更新焦点、重试和重连都使用原请求内容。
 
 | 当前和信号 | 下一步 |
 | --- | --- |
@@ -152,7 +168,7 @@ flowchart TD
     APPLY -->|按对象合并通知| RENDER["personal-ui · 渲染当前视图"]
 ```
 
-连接状态从 `IDLE` 进入 `RESTORING`，先取得工作台快照。用该快照的工作空间游标进入 `CATCHING_UP`。收到 `opened` 且本地已收增量应用完成后进入 `LIVE`，空流同样可以就绪。已连接后断流进入 `BACKOFF`，按有上限并带抖动的退避重建。登录失效或权限丢失进入 `PAUSED`，停止对应读写并释放授权视图。重新获得可信授权后按当前身份恢复。
+连接状态从 `IDLE` 进入 `RESTORING`，先取得工作台快照。用该快照的工作空间游标进入 `CATCHING_UP`。收到 `opened` 且本地已收增量应用完成后进入 `LIVE`，空流同样可以就绪。已连接后断流进入 `BACKOFF`，按有上限并带抖动的退避重建。登录失效或权限丢失进入 `PAUSED`，停止对应读写并释放授权视图。调用方重新获得可信授权后使用 `open`。快照越过已耗尽核对预算的输入时，按原身份再查一次回执。
 
 重取工作台时关闭旧流，替换覆盖到工作台 `asOfSeq` 的列表和状态。SDK 以工作台游标开启新流，同时请求当前对象详情。对象查询的 `asOfSeq` 只覆盖该对象及返回的页面。读取期间到达的增量在同一内存预算下暂存，响应回来时用较新增量合并。超过预算时使相应查询失效，按新位置重读。当前视图按焦点序号校验响应。同步中其他对象继续按工作空间游标应用变更。
 
@@ -161,6 +177,8 @@ flowchart TD
 ## 分页、缓存、并发和背压
 
 首屏拉取工作台摘要与当前对象首屏。历史、执行详情、回合片段和重文件预览按需读取。现有列表以 `nextCursor` 或历史 `before` 分页，默认 30 条，上限 100 条。缓存标记分页范围和 `asOfSeq`。页面重叠按原记录或片段身份去重。较新对象版本和已提交正文保持可读，异步旧页返回时按其覆盖范围合并。大产物通过授权内容入口读取，客户端状态保存引用和摘要。
+
+调用方使用 `mergePageItems` 按记录或片段身份拼接页面。内容读取由 `download` 流式写入调用方的目标，消费完成前保留一个共享读取槽。失效通知给出受影响的页或整个视图。订阅回调同步接收一批变更，渲染调度由调用方管理。
 
 缓存键包含身份、权限代次、工作空间、流代次、查询参数与对象版本。一个进程内共享相同只读请求。订阅者离开时解除其等待，所有订阅者离开才取消共同请求。用条目数和解码内容字节数限制派生缓存并按最近使用顺序淘汰。失效缩小到受影响对象。切换身份、撤权和代次变化时清理相应缓存与挂载。待发记录使用独立预算。
 
@@ -172,7 +190,7 @@ flowchart TD
 | 控制、普通写和读槽 | 紧急控制 1，普通写 1，读取共享 2 | 停止等控制保留独立槽位。读取优先当前页面，预加载最多使用一个读槽。旧视图和低优先级读取可以取消。 |
 | 等待开始的读取 | 32 项 | 合并重复只读请求。超限先丢弃预取并交回明确的暂不可用状态。 |
 | 派生缓存 | 256 项且逻辑内容最多 16 MiB | 淘汰不在当前视图的旧页。超过缓存预算的单个结果通过分页或独立产物查询消费。 |
-| 待发请求 | 64 项且逻辑内容最多 1 MiB | 保留已经入队的身份。新增内容留在产品草稿并可见提示。 |
+| 待发请求 | 64 项且逻辑内容最多 1 MiB | 在总额度中为紧急控制保留 1 项和最多 16 KiB。保留已经入队的身份。新增内容留在产品草稿并可见提示。 |
 | 增量队列及恢复合并缓冲 | 共 256 条且 1 MiB | 关闭拥堵流，从 `appliedThrough` 恢复。持续无法接续时退避并重建快照，保留控制路径。 |
 | 单次增量应用 | 至多 32 条或到 4 毫秒让出执行 | 下批继续处理。按对象合并通知，正文和回执仍按顺序应用。 |
 
@@ -205,7 +223,9 @@ export type MountResult = { kind: 'mounted'; dispose: () => void } | { kind: 'fa
 
 一次挂载的身份绑定工作空间、对象及版本、焦点序号、插槽和贡献版本。状态为 `RESOLVING → MOUNTING → MOUNTED`。焦点、权限或贡献版本变化时先关闭旧桥接并取消未完成加载，再释放渲染器。旧装配迟到完成时立即释放其资源。加载、挂载或授权失败进入 `FALLBACK`，显示宿主发布的通用状态和允许的操作。桥接把允许的查询和命令绑定已有对象范围，按命令合同填充目标、版本及新 `commandId`。Host 继续校验每个请求的权限。
 
-UI 目录通过 `UiPort` 注入。已有宿主贡献查询可作为实现端口。新增公开路由应由宿主的扩展能力合同定义。SDK 验收可用授权描述夹具和注入渲染器覆盖完整挂载生命周期。
+贡献查询的 `args` 由 SDK 从对象引用填充。渲染器可给出分页参数。附加挂载命令由调用方提供显式参数绑定，绑定器校验参数和对象范围。
+
+UI 目录通过 `UiPort` 注入。Personal Agent 工作台用现有 `GET /ui-contributions` 查询授权描述。收到宿主的 `access.changed` 且 `data.kind` 为 `extension-contributions` 时，SDK 释放旧挂载，工作台重新解析贡献并按授权期限管理渲染。见 [宿主挂载接口](API.md#查询)。
 
 ## 四类场景与验收
 

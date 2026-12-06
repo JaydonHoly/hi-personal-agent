@@ -42,6 +42,7 @@ packages/
 ```mermaid
 flowchart LR
     UI["personal-ui · 产品界面"] --> C["client-sdk · 可复用客户端"]
+    APP["外部应用"] --> C
     H["host · 统一底座"] -->|静态产物| UI
     H --> P["protocol · Schema 与编解码"]
     H --> E["extension-sdk · 宿主端口与生命周期入口"]
@@ -70,7 +71,7 @@ flowchart LR
 | `agent-sdk` | 提供单回合运行、上下文装配、模型适配及工具调用端口。Personal Agent 适配器注入已归属输入、工具端口和回合事件接收方。 |
 | `execution-sdk` | 提供计划提交、领取、派发、回执和查询合同，以及计划与接续判定。调用方注入权威执行端口。Personal Agent 的执行域持有权威记录。见[执行 SDK 技术设计](specs/execution.md)。 |
 | `gateway-sdk` | 提供 `receive` 和 `publish`。调用方注入受理、一次性派发授权及发送端口。渠道适配器负责平台身份和回复路由。 |
-| `client-sdk` | 提供发送、命令、查询、订阅和断线恢复。Personal Agent 的适配实现走公开 HTTP API 和 SSE。外部应用可以注入自己的传输与渲染。 |
+| `client-sdk` | 持有派生客户端状态。提供发送、命令、查询、订阅、断线恢复和受限挂载会话。Personal Agent 的适配实现走公开 HTTP API 和 SSE。外部应用可以注入传输、待发存储和渲染器。见 [Client SDK 设计](specs/client.md)。 |
 
 四个业务 SDK 使用各自的公开类型和注入端口。通过 Personal Agent 宿主运行时，由适配层映射工作空间、协议消息和业务状态。`extension-sdk` 与 `protocol` 可独立打包，提供兼容宿主协议所需的合同。五个 SDK 的接口见 [SDK 合同](specs/sdk.md)。
 
@@ -122,7 +123,7 @@ flowchart LR
 | 前端模块 | 职责 |
 | --- | --- |
 | `shell` | 负责三栏、焦点、草稿与阅读位置、发送和返回。用同一组通用视图显示事件、任务、进度、执行详情和产物。 |
-| `state` | 使用 `client-sdk` 连接宿主的 [HTTP API 和 SSE](specs/API.md)，提交命令、读取快照、合并变更。按对象、版本与焦点序号应用回复和状态，保留本地待发输入。 |
+| `state` | 用 [Client SDK](specs/client.md) 提交命令、读取快照和订阅变更。工作台提供当前焦点和本地待发存储。SDK 固定发送锚点，管理派生缓存和已应用游标。 |
 | `contributions` | 消费宿主的 UI 挂载描述。绑定当前对象版本和焦点，隔离挂载产物预览或任务详情。权限变化、授权到期、插件停用或对象切换时关闭原挂载并重新校验。 |
 
 前端立即回显输入，以持久接收回执显示是否已发送。任务状态、权限判定和外部结果以宿主提交的状态为准。切换视图保留原草稿、回复及后台执行。SSE 断线后按工作区游标接续。对象快照只覆盖自身状态。
@@ -160,6 +161,11 @@ flowchart TD
     CHECK -->|通过| TX["host · 权威事务和 JSONL 提交"]
     TX --> ACK["受理确认与可回放的视图变更"]
     ACK -->|SSE 与快照| CLIENT
+    CLIENT -->|待发请求和原代次| STORE["调用方待发存储"]
+    CLIENT -->|游标失效后取工作台和当前对象| IN
+    IN -->|已授权的贡献描述| CLIENT
+    CLIENT -->|受限挂载桥| RENDER["调用方渲染器"]
+    RENDER -->|挂载失败或授权失效| UI
     CLIENT -->|增量与恢复快照| UI
     TX --> READY["host · 调度到期工作"]
     READY --> EXEC["execution-sdk · 执行计划与领取端口"]
