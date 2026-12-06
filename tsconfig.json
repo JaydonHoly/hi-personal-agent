@@ -4,7 +4,9 @@
     { "path": "./packages/protocol" },
     { "path": "./packages/extension-sdk" },
     { "path": "./packages/gateway-sdk" },
-    { "path": "./extensions/personal-agent.channel-gateway" },
-    { "path": "./apps/host" }
+    { "path": "./packages/agent-sdk" },
+    { "path": "./packages/builtin" },
+    { "path": "./packages/channel-gateway" },
+    { "path": "./packages/host" }
   ]
 }

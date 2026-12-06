@@ -88,6 +88,8 @@ flowchart LR
 
 宿主在同步日志后发布 `events.head.json`。它见证最近可确认的提交边界，用于发现完整行被截短。恢复后先同步可验证的日志，再确认请求。恢复旧备份期间以 `restore.pending` 暂停服务，换代并完成待核对登记后移除该标记。
 
+Agent 的正文沿用 `turn_chunks`。Bash 工作的 `turnId` 和 `callRef` 保存在冻结工作规格中。外部效果由已有操作、派发和回执记录保存。恢复资源约束所需的连接与目标键与操作同事务提交。模型流中的未提交参数和凭据留在运行边界内。
+
 ## 系统配置与 API Key
 
 实际使用的 API Key 与模型、连接器及执行设备设置保存在同一份系统私有 `config.json` 中。文件位于运行数据目录，权限限定在当前用户或宿主服务账户。仓库版本管理使用示例配置和配置结构。宿主解析并校验配置文件，按工作区授权把相应凭据提供给本次调用的模型或连接器。 [OWASP 密钥访问控制](https://cheatsheetseries.owasp.org/cheatsheets/Secrets_Management_Cheat_Sheet.html#23-access-control)

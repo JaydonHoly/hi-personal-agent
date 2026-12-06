@@ -4,7 +4,7 @@ import { appendFile, copyFile, readdir, readFile, writeFile } from 'node:fs/prom
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { eventually, fixture, lease } from '../fixtures/host.mjs';
-import { createHost, prepareRestoredWorkspace } from '../../apps/host/dist/apps/host/src/index.js';
+import { createHost, prepareRestoredWorkspace } from '../../packages/host/dist/index.js';
 
 test('owner commands and input commit survive restart, with replay and expiring device leases', async t => {
   const f = await fixture(t, { extensions: false, limits: { leaseMs: 300 } });

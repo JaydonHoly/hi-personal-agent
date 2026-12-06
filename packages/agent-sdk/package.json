@@ -1,0 +1,14 @@
+{
+  "name": "@personal-agent/agent-sdk",
+  "version": "0.1.0",
+  "type": "module",
+  "license": "MIT",
+  "engines": { "node": ">=22.16.0 <25" },
+  "files": ["dist/src", "dist/upstream", "LICENSE.hi-agent", "UPSTREAM.md"],
+  "exports": {
+    ".": "./dist/src/agent.js",
+    "./agent": "./dist/src/agent.js",
+    "./model": "./dist/src/model.js",
+    "./session": "./dist/src/session.js"
+  }
+}

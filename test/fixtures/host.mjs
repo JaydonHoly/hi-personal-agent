@@ -5,8 +5,8 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { createHost, packageDigest } from '../../apps/host/dist/apps/host/src/index.js';
-import { PrivateConfig } from '../../apps/host/dist/apps/host/src/runtime/private-config.js';
+import { createHost, packageDigest } from '../../packages/host/dist/index.js';
+import { PrivateConfig } from '../../packages/host/dist/runtime/private-config.js';
 
 export async function eventually(read, condition, description, milliseconds = 10_000) {
   const deadline = Date.now() + milliseconds;
@@ -22,7 +22,7 @@ export async function eventually(read, condition, description, milliseconds = 10
 export const lease = claim => ({ attemptId: claim.attemptId, leaseToken: claim.leaseToken, commandId: randomUUID() });
 export const route = (connectorId, threadRef) => ({ connectorId, conversationRef: 'workspace-chat', threadRef, replyToRef: `incoming-${threadRef}` });
 
-export async function fixture(t, { extensions = true, limits = {}, extraWorkspaces = [], channelFixture } = {}) {
+export async function fixture(t, { extensions = true, limits = {}, extraWorkspaces = [], channelFixture, configure } = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'pa-test-'));
   const pending = new Map();
   const queues = new Map();
@@ -198,6 +198,7 @@ export async function fixture(t, { extensions = true, limits = {}, extraWorkspac
       });
     });
   }
+  configure?.(config);
   await start();
   return { config, directory, connectorA, connectorB, receiptToken, api, runtime, extensionCommand, activate, ready, action, restart,
     journalDirectory: join(config.dataDirectory, 'workspaces', workspaceId),

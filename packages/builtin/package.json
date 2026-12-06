@@ -1,0 +1,13 @@
+{
+  "name": "@personal-agent/builtin",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./agent-adapter": "./dist/extensions/agent-adapter/index.js"
+  },
+  "dependencies": {
+    "@personal-agent/agent-sdk": "workspace:^",
+    "@personal-agent/extension-sdk": "workspace:^"
+  }
+}

@@ -47,7 +47,7 @@ flowchart LR
     H --> E["extension-sdk · 宿主端口与生命周期入口"]
     E --> P
     H --> X["execution-sdk · 持久执行端口与逻辑"]
-    H -->|默认清单与产物| B["builtin · 内置 Skill 与扩展"]
+    H -->|内置适配与装配| B["builtin · 内置 Skill 与扩展"]
     B -->|扩展产物| CG["channel-gateway · 产品渠道适配扩展"]
     B -->|本机工具和 MCP 适配| E
     B -->|Agent 适配| A["agent-sdk · 单回合与模型能力"]
@@ -74,7 +74,7 @@ flowchart LR
 
 `builtin/skills/extension-creator` 提供创建、校验和交付扩展的流程。`builtin/skills/ind-bridge` 装配 IAP-SDK 发布的固定版本。宿主登记 Skill 的身份和版本，在当前任务需要时提供给 Agent 的上下文端口。
 
-`builtin/extensions/local-tools` 提供 Shell 和文件工具。宿主先核验工作空间、资源、执行授权与隔离条件，再交给对应执行器。`mcp-connector` 将 MCP 工具和作业证据映射到统一执行端口。`agent-adapter` 将已领取的回合转交 `agent-sdk`，把输出归入原回合。内置和独立安装的扩展共用能力发现、许可和实例回收规则。
+`builtin/extensions/agent-adapter` 将已领取的对话回合交给 `agent-sdk`，通过宿主端口将输出归入原回合。当前适配由宿主在进程内加载，模型配置、凭据解析和工作领取校验由宿主提供。独立 SDK 唯一内置工具是 Bash。配对工作器收到执行域的一次性许可后运行脚本。`local-tools` 和 `mcp-connector` 是工具执行和 MCP 接入的目标位置。
 
 插件可选地声明工具、上下文和 UI 贡献。宿主登记贡献和版本。工具交给对应执行器，相关上下文交给 Agent 装配，UI 贡献由宿主按对象和授权选择，再由 `personal-ui` 在开放位置按需挂载。适配器或界面贡献不可用时，宿主撤下受影响的路由，保留原业务记录和通用详情。
 
@@ -97,7 +97,7 @@ flowchart LR
 
 ### 现有目录归并
 
-`apps/host` 归入 `packages/host`。现有 `extensions/personal-agent.channel-gateway` 归入 `packages/channel-gateway`，沿用包名和 Manifest 身份。现有六个可信事务扩展归入 `packages/host/src/domains/`。迁移时同步修改 workspace、构建与测试路径，保留领域合同、公开 URL、存储目录和持久身份。
+宿主位于 `packages/host`，六个可信事务域位于 `packages/host/src/domains/`，渠道扩展位于 `packages/channel-gateway`。包名、Manifest 身份、公开 URL 和工作空间存储路径沿用原合同。Agent 适配位于 `packages/builtin/extensions/agent-adapter`，独立 SDK 位于 `packages/agent-sdk`。
 
 ```mermaid
 flowchart LR
@@ -157,9 +157,10 @@ flowchart TD
     READY --> EXEC["execution-sdk · 执行计划与领取端口"]
     EXEC --> GRANT{"版本、领取、能力、授权和预算满足？"}
     GRANT -->|等待或拒绝| TX
-    GRANT -->|对话与计划工作| AGENT["agent-adapter · agent-sdk"]
+    GRANT -->|对话回合| AGENT["builtin/agent-adapter · agent-sdk"]
     AGENT <-->|注入的模型端口| MODEL["模型服务"]
-    AGENT -->|回合片段、计划或工具意图经 extension-sdk| IN
+    AGENT -->|回合片段、终态或 Bash 意图| IN
+    GRANT -->|目标已有未核对操作| REVIEW
     GRANT -->|外部写入| FREEZE["事务：固定操作参数和派发授权"]
     GRANT -->|已授权的查询或计算| TOOL["工具或渠道适配器"]
     FREEZE -->|一次性许可| TOOL

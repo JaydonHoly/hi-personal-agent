@@ -24,7 +24,7 @@ export async function gatewayFixture(t, options) {
     channelFixture: {
       entry: new URL('./gateway-host-extension.mjs', import.meta.url),
       files: {
-        'gateway-binding.mjs': new URL('../../extensions/personal-agent.channel-gateway/dist/index.js', import.meta.url),
+        'gateway-binding.mjs': new URL('../../packages/channel-gateway/dist/index.js', import.meta.url),
         'gateway-public-feeds.mjs': new URL('./gateway-public-feeds.mjs', import.meta.url),
         'node_modules/@personal-agent/gateway-sdk/package.json': new URL('../../packages/gateway-sdk/package.json', import.meta.url),
         'node_modules/@personal-agent/gateway-sdk/dist/index.js': new URL('../../packages/gateway-sdk/dist/index.js', import.meta.url),

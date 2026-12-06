@@ -83,6 +83,7 @@ export type WorkSpec =
   | { kind: 'REPLY'; turnId: string; scopeId: string; inputId: string; text: string; throughInputSeq: string; lastChunkSeq: string }
   | { kind: 'DELIVERY'; connectorId: string; notificationId: string }
   | { kind: 'PLAN'; taskId: string; runId: string; revisionNo: string; objective: string; inputRefs: readonly Ref[]; constraints: readonly string[]; acceptance: Acceptance }
+  | { kind: 'TURN_TOOL'; turnId: string; callRef: string; action: string; connectorId: string; params: unknown; resourceKey: string }
   | { kind: 'STEP'; action: string; connectorId?: string; params?: unknown; resourceKey?: string; taskId: string; runId: string; revisionNo: string };
 
 export type WorkClaim = Omit<LeaseRef, 'commandId'> & {

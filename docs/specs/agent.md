@@ -2,6 +2,14 @@
 
 `agent-sdk` 提供独立的单回合运行能力。调用方提供上下文、模型与工具端口。Personal Agent 使用宿主适配层接入同一接口，由统一底座持有会话归属、权限、持久状态和前端通信。公开包沿用 `./agent`、`./model` 和 `./session` 子入口。
 
+## 当前实现与安装
+
+`@personal-agent/agent-sdk` 复用固定版本的 hi-agent 循环、模型和上下文。`./agent` 的 `runTurn(ports, options)` 通过 `onEvent` 回调交付正文增量和工具结果，结束时返回 `done`、`waiting`、`stopped` 或 `failed`。`./session` 提供 `assembleContext`。`./model` 提供 OpenAI 兼容、DeepSeek 适配器及 `generate`。安装与许可见 [Agent SDK 说明](../../packages/agent-sdk/README.md)。
+
+`packages/builtin/extensions/agent-adapter` 接收宿主注入的端口，驱动已领取对话回合。宿主按输入截止序号选择历史和已完成的回复，最多读取 24 条历史输入及对应回复，合计最多 48 KiB。模型请求读取当前回合的有效凭据。适配器最多进行 8 次模型请求和 8 次工具调用，每次模型请求的输出上限为 4096 token。宿主设置 120 秒处理窗口，使用 `turn.chunk` 和 `work.report` 保存正文及终态。
+
+`bashTool(targets)` 是 SDK 唯一内置工具。调用方提供执行端口。Personal Agent 由执行域登记 `TURN_TOOL`，配对工作器通过已有领取、授权和回执接口执行。已授权目标内的文件共享资源约束。SDK 的 `callRef` 用于关联，外部效果按原 `operationId` 和派发代次核对。使用与配置见 [宿主说明](../../packages/host/README.md)和 [工作器 API](API.md)。
+
 ## 模块职责
 
 ```mermaid
@@ -35,7 +43,9 @@ flowchart LR
 | 工具端口 | 接收工具标识、完整参数和调用身份，返回可确认结果或等待引用。 | 在已有连接器、MCP 或执行端口中校验能力和权限。需要持久派发时复用 `execution-sdk`。 |
 | 宿主适配扩展 | 领取已归属回合，注入端口，将 SDK 事件映射为底座记录。 | 通过会话所有者提交状态和片段。浏览器与渠道继续使用统一受理、查询与变更流。外部应用可注入自己的实现。 |
 
-## 回合接口与执行边界
+## 完整回合接口设计与执行边界
+
+以下类型描述完整产品的目标接口。当前公开入口与实现范围见上文。
 
 一个回合绑定 `turnId`、作用域、输入截止序号和适用的任务版本。模型轮次是回合中的调用。任务和作业仍由已有执行状态机推进。
 

@@ -10,7 +10,7 @@
     "typecheck": "node scripts/generate-protocol.mjs && tsc -b --pretty false",
     "check": "node scripts/generate-protocol.mjs && tsc -b && node --test test/integration/*.test.mjs test/e2e/*.test.mjs",
     "test": "node --test test/integration/*.test.mjs test/e2e/*.test.mjs",
-    "start": "node apps/host/dist/apps/host/src/index.js"
+    "start": "node packages/host/dist/index.js"
   },
   "devDependencies": {
     "@personal-agent/protocol": "workspace:*",

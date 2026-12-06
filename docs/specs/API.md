@@ -126,7 +126,7 @@
 | `GET /tasks/{taskId}/runs?cursor=...` | `{ task, items, nextCursor, asOfSeq }`。任务头至少返回 `id, homeScopeId, origin, revisionNo, currentRunId, status, version, archivedAt`。执行条目含状态、步骤摘要和产物引用。 |
 | `GET /runs/{runId}/trace?cursor=...` | `{ run, items, nextCursor, asOfSeq }`。记录含时间、序号、参与者、关联步骤、尝试、操作、模型、工具结果和限制。文件与大日志按产物引用读取。 |
 | `GET /inputs/{inputId}` | 输入的持久受理与归属状态。客户端恢复未得到确认的本地发送时使用。 |
-| `GET /turns/{turnId}/chunks?before=...&limit=...` | 分页读取回合已经提交的片段。返回 `turnId, lastChunkSeq, status, items, asOfSeq, nextCursor`。范围时间轴中的 `turn.chunks` 内容引用可用于恢复分段回复。 |
+| `GET /turns/{turnId}/chunks?before=...&limit=...` | 分页读取回合已经提交的片段。返回 `turnId, lastChunkSeq, status, items, asOfSeq, nextCursor`。内置 Agent 回合可附 `failure: { code }` 和原工具操作摘要 `operations`。范围时间轴中的 `turn.chunks` 内容引用可用于恢复分段回复。 |
 | `GET /artifact-versions/{versionId}`、`GET /artifact-versions/{versionId}/content` | 分别读取版本、摘要、大小及来源，或读取内容。两者分别校验对该版本的访问权限。 |
 | `GET /exports/manifest?scopeId=...&cursor=...` | 返回授权范围内的消息、任务版本、执行记录、产物版本及不可用引用。清单可分页，内容通过版本下载接口取得。 |
 
@@ -137,6 +137,8 @@
 使用 `text/event-stream`。`id` 为 `streamEpoch:seq`。`event` 为 `change`。每条 `data` 形如 `{ seq, kind, objectId, scopeId?, version?, data }`。`kind` 为 `input.changed`、`turn.changed`、`turn.chunk`、`timeline.added`、`workspace.view.changed`、`conversation.changed`、`event.changed`、`subscription.changed`、`task.changed`、`run.changed`、`notification.changed`、`artifact.changed` 或 `access.changed`。`turn.chunk` 带 `{ turnId, chunkSeq, text }`。其他状态变更携带状态或读取对象的引用，异步读取按对象版本合并。来源回执原文与敏感参数从受授权的详情接口读取。 [WHATWG SSE 格式](https://html.spec.whatwg.org/multipage/server-sent-events.html)
 
 客户端记录已经应用的工作区游标，重连用 `after` 显式提交。`Last-Event-ID` 仅可表示同一已应用位置。两个值同时提供时必须一致。起点过旧或代次不匹配时先返回 `410`。连接期间失去追赶能力时发送 `reset-required` 并关闭。客户端丢弃失效的服务端缓存页，保留本地草稿和待发项。重新读取工作台和当前范围，再使用工作台游标接续变更。单对象快照的 `asOfSeq` 只决定当前代次下该对象可忽略哪些较旧的变更。对象快照与读取期间收到的较新变化合并。其他对象仍按全局游标处理。
+
+Bash 操作变化沿用 `turn.changed` 及其正文游标。回合片段查询的 `operations` 提供 `callRef`、工作 ID、原操作 ID、状态、派发代次、外部引用及已确认效果。脚本和回执原文由执行域保存。
 
 ## 工作器、连接器和产物
 
@@ -156,6 +158,8 @@
 | `POST /operations/{operationId}/receipts` | `{ commandId, connectorId, receiptKey, dispatchGeneration?, externalRef?, externalSequence?, evidenceRef, outcome?, effect? }`。允许有认证凭据的适配器提交原操作的证据。`effect` 为 `NONE`、`APPLIED`、`PARTIAL` 或 `UNKNOWN`。当前步骤能否结束由执行状态和证据决定。 |
 
 已登记 Agent 能力的设备可领取对应工作身份。`agent.resolve` 为 `{ kind: "RESOLVE_INPUT", inputId }`，`agent.reply` 为 `{ kind: "REPLY", turnId }`，`agent.plan` 为 `{ kind: "PLAN", runId, revisionNo }`。核对领取返回原操作上下文。主动查证的证据通过独立回执键登记，可附 `reconciliation: { attemptId, leaseToken }`。宿主校验领取仍有效且属于原操作。
+
+Bash 工作用 `agent.tool.bash@1` 与 `connector.<connectorId>@1` 配对的设备领取。该能力可收到 `work: { kind: "TURN_TOOL", turnId }`。冻结规格含 `callRef, action, connectorId, params, resourceKey`。领取带有 `existingOperation`，直接以其 `operationId` 申请派发。工作器仅在 `permitted: true` 时执行许可中的冻结参数。Bash 回执必须携带派发代次。变更或停用配置后，具备原连接及能力的设备仍可核对原操作。Bash 专用连接只向回合工具授权派发。
 
 外部结果核对和已登记作业的回执接入使用原 `operationId`。等待外部结果的步骤已经释放执行领取。回执可以在原工作器离线后被处理。过期工作器的普通步骤报告不能推进当前步骤。已核实的外部事实仍可记录在原操作下。
 

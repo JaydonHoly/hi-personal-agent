@@ -1,0 +1,8 @@
+{
+  "extends": "../../../tsconfig.base.json",
+  "compilerOptions": {
+    "rootDir": ".", "outDir": "../dist/upstream", "tsBuildInfoFile": "../dist/upstream.tsbuildinfo",
+    "target": "ES2022", "strict": false
+  },
+  "include": ["**/*.ts"]
+}

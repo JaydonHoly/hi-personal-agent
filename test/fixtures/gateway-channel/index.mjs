@@ -1,4 +1,4 @@
-import { bindChannelGateway } from '../../../extensions/personal-agent.channel-gateway/dist/index.js';
+import { bindChannelGateway } from '../../../packages/channel-gateway/dist/index.js';
 import { defineExtension } from '../../../packages/extension-sdk/dist/index.js';
 import { connect } from '../gateway-ipc.mjs';
 import { publicFeedInput, readPublicFeed } from '../gateway-public-feeds.mjs';

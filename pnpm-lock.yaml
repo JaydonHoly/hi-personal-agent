@@ -21,33 +21,25 @@ importers:
         specifier: 5.9.3
         version: 5.9.3
 
-  apps/host:
-    dependencies:
-      '@personal-agent/extension-sdk':
-        specifier: workspace:^
-        version: link:../../packages/extension-sdk
-      '@personal-agent/protocol':
-        specifier: workspace:^
-        version: link:../../packages/protocol
-      koffi:
-        specifier: 2.14.1
-        version: 2.14.1
-      semver:
-        specifier: 7.7.2
-        version: 7.7.2
-    devDependencies:
-      '@types/semver':
-        specifier: 7.7.1
-        version: 7.7.1
+  packages/agent-sdk: {}
 
-  extensions/personal-agent.channel-gateway:
+  packages/builtin:
+    dependencies:
+      '@personal-agent/agent-sdk':
+        specifier: workspace:^
+        version: link:../agent-sdk
+      '@personal-agent/extension-sdk':
+        specifier: workspace:^
+        version: link:../extension-sdk
+
+  packages/channel-gateway:
     dependencies:
       '@personal-agent/extension-sdk':
         specifier: workspace:^
-        version: link:../../packages/extension-sdk
+        version: link:../extension-sdk
       '@personal-agent/gateway-sdk':
         specifier: workspace:^
-        version: link:../../packages/gateway-sdk
+        version: link:../gateway-sdk
     devDependencies:
       typescript:
         specifier: 5.9.3
@@ -64,6 +56,28 @@ importers:
       typescript:
         specifier: 5.9.3
         version: 5.9.3
+
+  packages/host:
+    dependencies:
+      '@personal-agent/builtin':
+        specifier: workspace:^
+        version: link:../builtin
+      '@personal-agent/extension-sdk':
+        specifier: workspace:^
+        version: link:../extension-sdk
+      '@personal-agent/protocol':
+        specifier: workspace:^
+        version: link:../protocol
+      koffi:
+        specifier: 2.14.1
+        version: 2.14.1
+      semver:
+        specifier: 7.7.2
+        version: 7.7.2
+    devDependencies:
+      '@types/semver':
+        specifier: 7.7.1
+        version: 7.7.1
 
   packages/protocol:
     dependencies:

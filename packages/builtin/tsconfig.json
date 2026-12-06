@@ -1,0 +1,6 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": { "rootDir": ".", "outDir": "dist" },
+  "include": ["extensions/**/*.ts"],
+  "references": [{ "path": "../agent-sdk" }, { "path": "../extension-sdk" }]
+}
