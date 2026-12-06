@@ -31,15 +31,18 @@ export function prepareRestoredWorkspace(directory: string, workspaceId: string,
 
 function recoverOperations(store: Store): void {
   while (true) {
-    const batch = store.all<{ id: string; work_id: string; notification_id: string | null }>(`SELECT id, work_id, notification_id
-      FROM operations WHERE workspace_id=:ws AND status IN ('PREPARED','DISPATCHED','WAIT_EXTERNAL','RECONCILE')
-      AND (recovery_uncertain=0 OR status!='RECONCILE') ORDER BY id LIMIT 16`);
+    const batch = store.all<{ id: string; work_id: string; notification_id: string | null; status: string }>(`SELECT id, work_id, notification_id, status
+      FROM operations WHERE workspace_id=:ws AND (status IN ('PREPARED','DISPATCHED','WAIT_EXTERNAL','RECONCILE')
+        OR status='RESOLVED' AND effect='PARTIAL')
+      AND (recovery_uncertain=0 OR status NOT IN ('RECONCILE','RESOLVED')) ORDER BY id LIMIT 16`);
     if (!batch.length) return;
     store.transaction(() => {
       const operations = json(batch.map(item => item.id));
-      const work = json(batch.map(item => item.work_id));
-      const notifications = json(batch.map(item => item.notification_id).filter(Boolean));
-      store.run(`UPDATE operations SET status='RECONCILE', recovery_uncertain=1
+      // The Host starts legacy PARTIAL operations through the normal work-state projection.
+      const open = batch.filter(item => item.status !== 'RESOLVED');
+      const work = json(open.map(item => item.work_id));
+      const notifications = json(open.map(item => item.notification_id).filter(Boolean));
+      store.run(`UPDATE operations SET status=CASE WHEN status='RESOLVED' THEN status ELSE 'RECONCILE' END, recovery_uncertain=1
         WHERE workspace_id=:ws AND id IN (SELECT value FROM json_each(?))`, operations);
       store.run(`UPDATE work_items SET state='RECONCILE', wait_reason='RECONCILE', attempt_id=NULL, wake_at=?
         WHERE workspace_id=:ws AND id IN (SELECT value FROM json_each(?))`, Date.now(), work);

@@ -1,8 +1,10 @@
 import { randomUUID } from 'node:crypto';
+import { decideReceipt, decideWorkerLoss } from '@personal-agent/execution-sdk';
+import type { KnownEffect, OperationState, TerminalOutcome } from '@personal-agent/execution-sdk';
 import { replyResourceScope } from '@personal-agent/protocol';
 import type {
   DeliveryClaim, DeliveryPermit, DeliveryReport, DispatchResult, ExternalReceipt, OperationDispatch,
-  PrepareOperation, ReconcileRef, ReplyResult, ReplyRoute, WorkSpec,
+  PrepareOperation, ReconcileRef, ReplyResult, ReplyRoute, WorkReceipt, WorkSpec,
 } from '@personal-agent/protocol';
 import type { WorkerIdentity } from '../../runtime/model.js';
 import { digest, guard, json, must, parse, type Store } from '../../storage/store.js';
@@ -11,10 +13,11 @@ import type { WorkQueue, WorkRow } from './queue.js';
 
 type Operation = {
   id: string; work_id: string; notification_id: string | null; connector_id: string; action_kind: string;
-  resource_key: string | null; params: string; params_digest: string; status: string; dispatch_generation: number;
-  external_ref: string | null; external_sequence: string | null; outcome: string | null; effect: string | null;
+  resource_key: string | null; params: string; params_digest: string; status: OperationState; dispatch_generation: number;
+  dispatch_attempt_id: string | null;
+  external_ref: string | null; external_sequence: string | null; outcome: TerminalOutcome | 'CANCELLED' | null; effect: KnownEffect | null;
   recovery_uncertain: number;
-  evidence_conflict: 'REFERENCE' | 'OUTCOME' | null;
+  evidence_conflict: 'REFERENCE' | 'OUTCOME' | 'UNORDERED_OUTCOME' | null;
 };
 type Receipt = Omit<ExternalReceipt, 'commandId' | 'reconciliation'> & { operationId?: string };
 type ReceiptOptions = { retryableNotSent?: boolean; verifiedReconciliation?: boolean; bashAuthorized?: boolean };
@@ -129,8 +132,8 @@ export class Operations {
     id, workId, notificationId, connectorId, actionKind, resource, json(params), paramsDigest));
   }
 
-  prepare(worker: WorkerIdentity, request: PrepareOperation) {
-    return this.db.command(worker.id, request.commandId, ['work.prepareOperation', request], () => {
+  prepare(worker: WorkerIdentity, { operationSnapshot, ...request }: PrepareOperation) {
+    const prepared = this.db.command(worker.id, request.commandId, ['work.prepareOperation', request], () => {
       const { work, attempt } = this.queue.effective(worker, request);
       guard(attempt.purpose !== 'RECONCILE' && (work.kind === 'STEP' || work.kind === 'TURN_TOOL'),
         'FORBIDDEN', 'This attempt cannot prepare an external operation');
@@ -145,6 +148,9 @@ export class Operations {
       const approvalId = foundGrant ? undefined : this.access.approval(op.id, op.params_digest, work.deadline_at).id;
       return { operationId: op.id, paramsDigest: op.params_digest, status: op.status, approvalId };
     });
+    if (!operationSnapshot) return prepared;
+    const op = this.get(prepared.operationId);
+    return { ...prepared, status: op.status, dispatchGeneration: String(op.dispatch_generation), externalRef: op.external_ref ?? undefined };
   }
 
   dispatch(worker: WorkerIdentity, request: DeliveryClaim & { connectorId?: string }, gateway: boolean): OperationDispatch {
@@ -223,25 +229,24 @@ export class Operations {
     return Boolean(row?.expires_at && row.expires_at > Date.now());
   }
 
-  loss(work: WorkRow): boolean {
+  loss(work: WorkRow, canResume: boolean, now: number) {
     const op = this.forWork(work.id);
-    if (!op) return false;
-    if (op.status === 'DISPATCHED' || op.status === 'WAIT_EXTERNAL' || op.status === 'RECONCILE') {
-      this.reconcile(op);
-      return true;
+    const decision = decideWorkerLoss({ operationStatus: op?.status, canResume, now,
+      deadlineAt: work.deadline_at, attemptsRemaining: work.retry_limit - work.tries });
+    if (op) {
+      if (decision === 'RECONCILE') this.reconcile(op);
+      if (decision === 'RESOLVE_UNSENT') this.resolve(op, 'FAILED', 'NONE');
     }
-    if (op.status === 'PREPARED' && (work.deadline_at <= Date.now() || work.tries >= work.retry_limit)) {
-      this.resolve(op, 'FAILED', 'NONE');
-      return true;
-    }
-    return false;
+    return decision;
   }
 
-  private reconcile(operation: Operation, conflict?: Operation['evidence_conflict']): void {
+  private reconcile(operation: Operation, conflict?: Operation['evidence_conflict']): WorkRow {
     this.db.run(`UPDATE operations SET status='RECONCILE', evidence_conflict=COALESCE(?, evidence_conflict)
       WHERE workspace_id=:ws AND id=?`, conflict ?? null, operation.id);
-    this.queue.state(this.queue.get(operation.work_id), 'RECONCILE', { reason: 'RECONCILE', wakeAt: Date.now() + 500 });
+    const work = this.queue.get(operation.work_id);
+    this.queue.state(work, 'RECONCILE', { reason: 'RECONCILE', wakeAt: Date.now() + 500 });
     this.recordState(operation, 'RECONCILE');
+    return work;
   }
 
   private resolve(operation: Operation, outcome: string, effect: string, reason?: string): void {
@@ -286,6 +291,33 @@ export class Operations {
     return true;
   }
 
+  workReceipt(worker: WorkerIdentity, { commandId, reconciliation, notSent, ...receipt }: WorkReceipt, bashAuthorized: boolean) {
+    const verifiedReconciliation = this.verifyReconciliation(worker, receipt.operationId, commandId, reconciliation);
+    if (notSent) {
+      guard(receipt.outcome === 'FAILED' && receipt.effect === 'NONE' && receipt.dispatchGeneration !== undefined,
+        'BAD_REQUEST', 'Confirmed non-dispatch requires a failed result with no effect and a dispatch generation');
+      const op = this.get(receipt.operationId);
+      guard(op.connector_id === receipt.connectorId && this.queue.get(op.work_id).kind === 'STEP',
+        'FORBIDDEN', 'Confirmed non-dispatch requires a matching step operation');
+      if (!verifiedReconciliation) {
+        guard(notSent.dispatchAttempt, 'FORBIDDEN', 'Confirmed non-dispatch requires an effective attempt');
+        const { attempt } = this.queue.effective(worker, { ...notSent.dispatchAttempt, commandId });
+        guard(attempt.id === op.dispatch_attempt_id, 'FORBIDDEN', 'Attempt does not own this dispatch');
+      }
+    }
+    return this.receipt(receipt, { verifiedReconciliation, retryableNotSent: Boolean(notSent), bashAuthorized });
+  }
+
+  recoverPartial(limit: number, recoverTurnRun: (runId: string) => void): number {
+    const operations = this.db.all<{ id: string }>(`SELECT id FROM operations
+      WHERE workspace_id=:ws AND status='RESOLVED' AND effect='PARTIAL' ORDER BY id LIMIT ?`, limit);
+    for (const { id } of operations) {
+      const work = this.reconcile(this.get(id));
+      if (work.kind === 'TURN_TOOL' && work.run_id) recoverTurnRun(work.run_id);
+    }
+    return operations.length;
+  }
+
   recoverUnattached(limit: number): void {
     const pending = this.db.all<{ payload: string }>(`SELECT r.payload FROM operation_receipts r WHERE r.workspace_id=:ws
       AND r.operation_id IS NULL AND (SELECT count(*) FROM operations o WHERE o.workspace_id=r.workspace_id
@@ -304,7 +336,9 @@ export class Operations {
       WHERE workspace_id=:ws AND connector_id=? AND receipt_key=?`, request.connectorId, request.receiptKey);
     guard(!old || old.digest === requestDigest, 'IDEMPOTENCY_CONFLICT', 'Receipt key has different evidence');
     let operation: Operation | undefined;
-    if (request.operationId) {
+    if (old?.operation_id) {
+      operation = this.get(old.operation_id);
+    } else if (request.operationId) {
       operation = this.db.get(`SELECT *, CAST(external_sequence AS TEXT) AS external_sequence FROM operations
         WHERE workspace_id=:ws AND id=? AND connector_id=?`, request.operationId, request.connectorId);
     } else if (request.externalRef) {
@@ -318,59 +352,56 @@ export class Operations {
       guard(bashAuthorized, 'FORBIDDEN', 'Bash receipt requires the paired capability and connector');
       guard(request.dispatchGeneration !== undefined, 'BAD_REQUEST', 'Bash receipt requires its original dispatch generation');
     }
-    if (old?.operation_id && !verifiedReconciliation) return { status: this.get(old.operation_id).status };
     if (!old) this.db.run('INSERT INTO operation_receipts VALUES(:ws, ?, ?, ?, ?, ?, ?, ?)', request.connectorId, request.receiptKey,
       operation?.id ?? null, request.dispatchGeneration ?? null, json(request), requestDigest, Date.now());
     else if (!old.operation_id && operation) this.db.run(
       'UPDATE operation_receipts SET operation_id=? WHERE workspace_id=:ws AND connector_id=? AND receipt_key=?',
       operation.id, request.connectorId, request.receiptKey);
     if (!operation || !work) return { status: 'RECONCILE' };
-    if (operation.recovery_uncertain && (!verifiedReconciliation || old)) return { status: operation.status };
-    const restoredProof = operation.recovery_uncertain && verifiedReconciliation;
-    if ((!restoredProof || bashOperation && operation.dispatch_generation > 0) &&
-      (operation.dispatch_generation === 0 || request.dispatchGeneration !== undefined &&
-      request.dispatchGeneration !== String(operation.dispatch_generation))) return { status: operation.status };
-    if (!restoredProof && request.dispatchGeneration === undefined && operation.dispatch_generation > 1 &&
-      (!operation.external_ref || operation.external_ref !== request.externalRef)) return { status: operation.status };
-    if (operation.status === 'PREPARED' && request.effect !== 'APPLIED' && request.effect !== 'PARTIAL') return { status: operation.status };
-    if (operation.external_sequence && request.externalSequence && BigInt(request.externalSequence) < BigInt(operation.external_sequence)) {
+    const decision = decideReceipt({
+      operation: {
+        operationId: operation.id, status: operation.status, dispatchGeneration: String(operation.dispatch_generation),
+        externalRef: operation.external_ref ?? undefined, externalSequence: operation.external_sequence ?? undefined,
+        outcome: operation.outcome ?? undefined, effect: operation.effect ?? undefined,
+        evidenceConflict: operation.evidence_conflict ?? undefined, recoveryUncertain: Boolean(operation.recovery_uncertain),
+      },
+      receipt: request, previousReceipt: old ? old.operation_id ? 'ATTACHED' : 'UNATTACHED' : undefined,
+      verifiedReconciliation, requireMatchingGenerationOnRestore: bashOperation,
+      retryableNotSent, attemptsRemaining: work.retry_limit - work.tries,
+      retryAuthorized: retryableNotSent && Boolean(this.access.grant(operation.connector_id, operation.resource_key, operation.action_kind)),
+    });
+    if (decision.kind === 'keep') return { status: operation.status };
+    if (decision.kind === 'advance-sequence') {
+      this.db.run('UPDATE operations SET external_sequence=? WHERE workspace_id=:ws AND id=?', decision.externalSequence, operation.id);
       return { status: operation.status };
     }
-    if (operation.evidence_conflict === 'REFERENCE' && (!verifiedReconciliation || !request.externalRef)) return { status: operation.status };
-    if (operation.external_ref && request.externalRef && operation.external_ref !== request.externalRef && !verifiedReconciliation) {
+    if (decision.kind === 'reference-conflict') {
       this.reconcile(operation, 'REFERENCE');
       return { status: 'RECONCILE' };
     }
-    if (operation.status === 'RESOLVED') {
-      if ((request.outcome === 'SUCCEEDED' || request.outcome === 'FAILED') && request.effect && request.effect !== 'UNKNOWN' &&
-        (operation.outcome !== request.outcome || request.effect !== operation.effect)) {
-        this.db.run('UPDATE operations SET external_sequence=? WHERE workspace_id=:ws AND id=?',
-          operation.external_sequence && request.externalSequence ? request.externalSequence : null, operation.id);
-        this.reconcile(operation, 'OUTCOME');
-      }
-      return { status: this.get(operation.id).status };
+    if (decision.kind === 'outcome-conflict') {
+      this.db.run("UPDATE operations SET external_sequence=?, effect=CASE WHEN ?='PARTIAL' THEN 'PARTIAL' ELSE effect END WHERE workspace_id=:ws AND id=?",
+        decision.externalSequence, request.effect ?? null, operation.id);
+      this.reconcile(operation, decision.ordered ? 'OUTCOME' : 'UNORDERED_OUTCOME');
+      return { status: 'RECONCILE' };
     }
-    if (operation.evidence_conflict === 'OUTCOME' && !verifiedReconciliation && (
-      !operation.external_sequence || !request.externalSequence || BigInt(request.externalSequence) <= BigInt(operation.external_sequence)
-    )) return { status: operation.status };
     if (request.externalRef || request.externalSequence) this.db.run(`UPDATE operations SET external_ref=COALESCE(?, external_ref),
       external_sequence=COALESCE(?, external_sequence) WHERE workspace_id=:ws AND id=?`,
     request.externalRef ?? null, request.externalSequence ?? null, operation.id);
-    if (!operation.recovery_uncertain && retryableNotSent && (operation.status === 'DISPATCHED' || verifiedReconciliation) &&
-      request.effect === 'NONE' && work.tries < work.retry_limit &&
-      this.access.grant(operation.connector_id, operation.resource_key, operation.action_kind)) {
+    if (decision.kind === 'retry') {
       this.db.run(`UPDATE operations SET status='PREPARED', outcome='FAILED', effect='NONE', evidence_conflict=NULL
         WHERE workspace_id=:ws AND id=?`, operation.id);
       this.queue.state(work, 'WAITING', { reason: 'RETRY', wakeAt: Date.now() + 500 * work.tries });
       this.recordState(operation, 'PREPARED');
-    } else if ((request.outcome === 'SUCCEEDED' || request.outcome === 'FAILED' || request.outcome === 'UNSUPPORTED') &&
-      request.effect && request.effect !== 'UNKNOWN') {
-      this.resolve(operation, request.outcome, request.effect);
-    } else if (request.outcome === 'WAITING_EXTERNAL' && request.externalRef) {
+    } else if (decision.kind === 'resolve') {
+      this.resolve(operation, decision.outcome, decision.effect);
+    } else if (decision.kind === 'wait-external') {
       this.db.run("UPDATE operations SET status='WAIT_EXTERNAL' WHERE workspace_id=:ws AND id=?", operation.id);
       this.queue.state(work, 'RECONCILE', { reason: 'EXTERNAL', wakeAt: Date.now() + 10_000 });
       this.recordState(operation, 'WAIT_EXTERNAL');
     } else {
+      if (decision.kind === 'partial') this.db.run(
+        "UPDATE operations SET effect='PARTIAL' WHERE workspace_id=:ws AND id=?", operation.id);
       this.reconcile(operation);
     }
     return { status: this.get(operation.id).status };

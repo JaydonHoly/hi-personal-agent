@@ -41,11 +41,13 @@ test('channel ingress, original thread delivery, unknown sends and process isola
   const grant = await f.command('grant.put', { connectorId: f.connectorA, resourceScope: '*', actions: ['channel.send'],
     limits: { maxDispatches: 4 }, expiresAt: new Date(Date.now() + 60_000).toISOString() });
   assert.equal(grant.status, 200, JSON.stringify(grant.data));
+  const initialTurnIds = new Set();
   for (let index = 0; index < 2; index++) {
     const work = await claim('agent', 'RESOLVE_INPUT');
     assert.deepEqual(await action('agent', 'work', 'report', { ...lease(work), outcome: 'SUCCEEDED', result: { kind: 'chat' } }),
       { status: 'SUCCEEDED' });
     const reply = await claim('agent', 'REPLY');
+    initialTurnIds.add(reply.work.turnId);
     if (!index) {
       assert.deepEqual(await action('agent', 'work', 'report', { ...lease(reply), outcome: 'SUCCEEDED',
         result: { text: '界'.repeat(18_000), artifactVersionIds: [] } }), { error: 'BAD_REQUEST' });
@@ -104,10 +106,33 @@ test('channel ingress, original thread delivery, unknown sends and process isola
   }), { error: 'STATE_CONFLICT' });
   assert.deepEqual(await firstInput.admit(), { ...committed, kind: 'duplicate' });
 
+  const followUp = { participantRef: 'owner', sourceMessageKey: 'follow-up', text: 'Another turn on the same thread', refs: [],
+    replyRoute: { ...permit.permit.target, replyToRef: 'follow-up' } };
+  assert.equal((await action('channel-a', 'gateway', 'admit', followUp)).kind, 'committed');
+  const followInput = await claim('agent', 'RESOLVE_INPUT');
+  assert.equal((await action('agent', 'work', 'report', { ...lease(followInput), outcome: 'SUCCEEDED', result: { kind: 'chat' } })).status, 'SUCCEEDED');
+  const followTurn = await claim('agent', 'REPLY');
+  assert(!initialTurnIds.has(followTurn.work.turnId));
+  assert.equal((await action('agent', 'work', 'report', { ...lease(followTurn), outcome: 'SUCCEEDED',
+    result: { text: followUp.text, artifactVersionIds: [] } })).status, 'SUCCEEDED');
+  const followDelivery = await claim('channel-a', 'DELIVERY');
+  const followId = followDelivery.existingOperation.operationId;
+  assert.notEqual(followId, operationId);
+  assert.deepEqual(await action('channel-a', 'gateway', 'authorizeDispatch', { ...lease(followDelivery), operationId: followId }),
+    { kind: 'not-permitted', reason: 'RESOURCE_BUSY' });
+
   const payload = { kind: 'receipt', operationId, receiptKey: 'first-receipt', dispatchGeneration: permit.permit.dispatchGeneration,
     evidenceRef: 'platform/first-send', outcome: 'SUCCEEDED', effect: 'APPLIED' };
   const ingress = await signed(payload);
   assert.equal(ingress.data.status, 'RESOLVED');
+  const unblocked = await claim('channel-a', 'DELIVERY');
+  assert.equal(unblocked.existingOperation.operationId, followId);
+  const followPermit = await action('channel-a', 'gateway', 'authorizeDispatch', { ...lease(unblocked), operationId: followId });
+  assert.equal(followPermit.kind, 'permitted');
+  assert.equal(followPermit.permit.target.threadRef, permit.permit.target.threadRef);
+  assert.equal((await action('channel-a', 'gateway', 'reportDelivery', { commandId: randomUUID(), operationId: followId,
+    dispatchGeneration: followPermit.permit.dispatchGeneration, receiptKey: 'follow-up-receipt',
+    evidence: { kind: 'accepted', evidenceRef: 'platform/follow-up' } })).status, 'RESOLVED');
   assert.deepEqual((await f.runtime('/execution-status')).data.operations, []);
 
   const before = await f.ready('fixture.channel-a', 'ACTIVE');

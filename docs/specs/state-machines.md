@@ -134,6 +134,8 @@ Execution SDK 的工作和操作端口、状态映射及宿主抽取边界见[�
 
 一个外部动作初态为 `PREPARED`。动作身份、目标和参数摘要固定。每次批准绑定原操作与参数。批准当时和实际派发时分别校验期限、有效授权与所属版本。
 
+计划校验、失联和回执判定的共享接口见[执行 SDK 技术设计](execution.md)。宿主在事务内读取事实并应用决定。
+
 | 起始 | 信号 | 目标 | 条件与结果 |
 | --- | --- | --- | --- |
 | `PREPARED` | `authorize-dispatch` | `DISPATCHED` | 有效领取、当前版本及执行、授权、资源与预算符合。在提交后给当前尝试一次性派发授权。 |
@@ -144,6 +146,7 @@ Execution SDK 的工作和操作端口、状态映射及宿主抽取边界见[�
 | `WAIT_EXTERNAL` | `evidence-missing` | `RECONCILE` | 无法确认后续状态。仍使用原操作和外部作业编号。 |
 | `WAIT_EXTERNAL` | `verified-outcome` | `RESOLVED` | 取得可核实的终态和实际效果。 |
 | `RECONCILE` | `found-pending` | `WAIT_EXTERNAL` | 核对确认原作业仍在进行。 |
+| `DISPATCHED`、`WAIT_EXTERNAL` 或 `RECONCILE` | `partial-effect` | `RECONCILE` | 保存 `PARTIAL` 证据并保持资源互斥。后续终态需要有效核对。 |
 | `RECONCILE` | `verified-outcome` | `RESOLVED` | 已核实结果。 |
 | `RECONCILE` | `safe-retry` | `PREPARED` | 原参数与身份不变，证据满足下述重试条件。 |
 | `DISPATCHED` | `verified-rejected-retry` | `PREPARED` | 外部明确拒绝且未产生效果。本轮仍允许有界重试。 |

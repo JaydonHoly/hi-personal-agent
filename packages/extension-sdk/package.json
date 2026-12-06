@@ -5,5 +5,5 @@
   "engines": { "node": ">=22.16.0 <25" },
   "exports": { ".": { "types": "./dist/index.d.ts", "default": "./dist/index.js" } },
   "files": ["dist", "README.md"],
-  "dependencies": { "@personal-agent/protocol": "workspace:^" }
+  "dependencies": { "@personal-agent/execution-sdk": "workspace:^", "@personal-agent/protocol": "workspace:^" }
 }

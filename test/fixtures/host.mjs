@@ -118,7 +118,7 @@ export async function fixture(t, { extensions = true, limits = {}, extraWorkspac
     packages[id] = digest;
   }
 
-  async function request(prefix, path, { method = 'GET', payload, binary, headers = {}, signal, workspace = workspaceId } = {}) {
+  async function request(prefix, path, { method = 'GET', payload, binary, headers = {}, signal, workspace = workspaceId, raw = false } = {}) {
     const base = workspace ? `/${prefix}/v1/workspaces/${workspace}` : `/${prefix}/v1`;
     const url = `http://127.0.0.1:${host.port}${base}${path}`;
     const auth = prefix === 'runtime' ? { Authorization: `Bearer ${config.adminToken}` } : {
@@ -128,6 +128,7 @@ export async function fixture(t, { extensions = true, limits = {}, extraWorkspac
     const response = await fetch(url, { method, signal, headers: { ...auth, ...headers,
       ...(payload === undefined ? {} : { 'Content-Type': 'application/json' }) },
     body: binary ?? (payload === undefined ? undefined : JSON.stringify(payload)) });
+    if (raw) return response;
     if (path.startsWith('/changes') && response.ok) return response;
     if (path.endsWith('/content') && method === 'GET' && response.ok) return { status: response.status, data: Buffer.from(await response.arrayBuffer()) };
     const text = await response.text();

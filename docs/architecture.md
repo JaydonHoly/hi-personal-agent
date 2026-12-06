@@ -47,6 +47,7 @@ flowchart LR
     H --> E["extension-sdk · 宿主端口与生命周期入口"]
     E --> P
     H --> X["execution-sdk · 持久执行端口与逻辑"]
+    E -.->|类型声明| X
     H -->|内置适配与装配| B["builtin · 内置 Skill 与扩展"]
     B -->|扩展产物| CG["channel-gateway · 产品渠道适配扩展"]
     B -->|本机工具和 MCP 适配| E
@@ -62,9 +63,9 @@ flowchart LR
 | `protocol` | 共享 Manifest、消息封套、端口输入输出和工作记录。提供类型、运行时校验和帧编解码。宿主、扩展客户端和宿主内部状态所有者共用合同。 |
 | `builtin` | 私有产品包。提供默认 Skill、扩展及其产物清单。宿主使用现有扩展注册和 Skill 目录装配。每个非核心实例按各自的 Manifest 和运行环境启动。 |
 | `channel-gateway` | 产品的渠道适配扩展。通过 `extension-sdk` 接入宿主，通过 `gateway-sdk` 复用受理、投递和核对合同。作为独立构建单元供 `builtin` 装配。 |
-| `extension-sdk` | 供扩展作者声明入口、使用类型化宿主端口和注入传输。共享协议来自 `protocol`。安装、权限和实例状态由宿主维护。 |
+| `extension-sdk` | 供扩展作者声明入口、使用类型化宿主端口和注入传输。共享协议来自 `protocol`。可选的执行上下文引用 `execution-sdk` 的类型。安装、权限和实例状态由宿主维护。 |
 | `agent-sdk` | 提供单回合运行、上下文装配、模型适配及工具调用端口。Personal Agent 适配器注入已归属输入、工具端口和回合事件接收方。 |
-| `execution-sdk` | 提供执行计划提交、领取、报告、查询和接续逻辑。调用方提供持久状态、授权、领取和操作记录端口。Personal Agent 的执行域持有权威记录。 |
+| `execution-sdk` | 提供计划提交、领取、派发、回执和查询合同，以及计划与接续判定。调用方注入权威执行端口。Personal Agent 的执行域持有权威记录。见[执行 SDK 技术设计](specs/execution.md)。 |
 | `gateway-sdk` | 提供 `receive` 和 `publish`。调用方注入受理、一次性派发授权及发送端口。渠道适配器负责平台身份和回复路由。 |
 | `client-sdk` | 提供发送、命令、查询、订阅和断线恢复。Personal Agent 的适配实现走公开 HTTP API 和 SSE。外部应用可以注入自己的传输与渲染。 |
 

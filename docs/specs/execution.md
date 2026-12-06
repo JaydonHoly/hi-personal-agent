@@ -109,6 +109,7 @@ export type Receipt = Command & Readonly<{
   outcome?: TerminalOutcome | 'WAITING_EXTERNAL' | 'UNKNOWN';
   effect?: KnownEffect | 'UNKNOWN';
   reconciliation?: Lease;
+  notSent?: Readonly<{ dispatchAttempt?: Lease }>;
 }>;
 
 export type ExecutionResult<T> =
@@ -157,12 +158,12 @@ Personal Agent 使用现有[工作器和回执接口](API.md)实现适配。SDK 
 | `submit` | 接收指定执行的冻结计划。权威端在提交时校验当前需求版本、`plan_digest`、依赖和交付项，原子写入步骤与依赖。Personal Agent 在已绑定有效 `PLAN` 领取的适配端口调用 `work.report` 和 `Tasks.plan`。预检与权威校验使用相同规则。 |
 | `claim`、`renew` | 绑定已认证的工作器。Host 的 `work.claim` 选择匹配能力和额度的工作，原子登记尝试、代次和租约。重放已确认的领取命令取得仍有效的原领取。`work.renew` 只延长同一有效领取。 |
 | `report` | 复用 `work.report`。检查点引用已发布的产物版本。定时等待带 `wakeAt`，提交后释放领取。当前 Host 的工作器报告允许 `USER`、`DEVICE`、`LIMIT`、`TIMER`、`RETRY`。审批和外部等待由对应权威操作推进。带外部效果的工作由有效回执收口。 |
-| `prepareOperation` | 复用 `work.prepareOperation`，在调用前固定原动作、参数摘要及适用资源版本。同一步骤的同一动作沿用原记录。变更参数时按现有计划和审批规则处理。 |
+| `prepareOperation` | 复用 `work.prepareOperation`，在调用前固定原动作、参数摘要及适用资源版本。同一步骤的同一动作沿用原记录。适配器启用 `operationSnapshot`，从同一份权威快照取得状态、派发代次和外部引用。 |
 | `authorizeDispatch` | 复用 `work.authorizeDispatch`。Host 在短事务内检查领取、当前执行、依赖、授权、资源和次数预算。已提交的首次有效许可对应一次实际外部调用。重复请求返回已登记状态。 |
-| `receipt` | 复用 `work.receipt` 及现有来源回执入口。Host 核验连接、原操作、接入身份、回执键和适用代次。外部作业回执可以晚于原领取结束。主动核对携带有效的核对领取。 |
-| `getRun` | 按授权读取已提交的执行视图和当前等待原因。Personal Agent 适配现有任务执行及 trace 查询。取消、暂停、恢复和改版使用已有任务控制命令。 |
+| `receipt` | 复用 `work.receipt` 及现有来源回执入口。Host 核验连接、原操作、接入身份、回执键和适用代次。外部作业回执可以晚于原领取结束。主动核对携带有效的核对领取。计划步骤用 `notSent` 附原派发或核对领取，证实该派发未发送且无法再生效。 |
+| `getRun` | 按授权读取已提交的执行视图和当前等待原因。Personal Agent 使用任务执行 trace 的 `view=steps`，校验查询结果中的任务、执行和版本。查询沿用工作区读权限。取消、暂停、恢复和改版使用已有任务控制命令。 |
 
-调用前状态校验可返回 `rejected`。`unavailable` 用于可确认未受理或依赖暂不可用。传输在提交边界失去应答时返回 `unknown`。SDK 沿原请求身份核对，取消信号结束本次等待。命令的幂等作用域、租约凭据校验和全部状态变化由权威端落实。读取可以按剩余预算重试。
+调用前状态校验可返回 `rejected`。`unavailable` 用于可确认未受理或依赖暂不可用。传输在提交边界失去应答时返回 `unknown`。调用方沿原请求身份核对。取消信号结束本次等待，已在途的命令仍可能提交。命令的幂等作用域、租约凭据校验和全部状态变化由权威端落实。读取可以按剩余预算重试。
 
 ## 状态机与提交边界
 
@@ -201,23 +202,25 @@ flowchart TD
 
 ## 现有源码的抽取边界
 
-实现以 `dev` 的 `de9b009` 为基线。下表的路径指当前实现。目标包结构见[技术架构](../architecture.md)。
+下表的路径指当前宿主的规则使用方。目标包结构见[技术架构](../architecture.md)。宿主侧 `packages/host/src/transport/execution.ts` 将同一适配绑定到已授权的 IPC 工作端口或现有设备 HTTP 路径。受管工作器启动时从 Host 上下文取得 `execution(planner?, query?)`。执行读取使用独立的查询授权。HTTP 通过 `/capabilities` 的 `executionSdk` 字段发现这组能力。
 
 | 当前实现 | 抽到 `execution-sdk` | 由 Host 或业务域继续持有 |
 | --- | --- | --- |
-| `extensions/personal-agent.tasks/index.ts` 的 `Tasks.plan` | 计划步骤唯一性、依赖存在和无环性、已声明交付键检查。可用传入的当前交付键校验。 | 当前任务和需求版本、计划唯一提交、UUID 分配、实际能力与保留路由限制、依赖和步骤的事务写入。`Tasks.onWork` 的任务汇总继续由任务域执行。 |
-| `extensions/personal-agent.execution/queue.ts` 的 `WorkQueue.expire`、`tick` | 基于已读取事实的失联去向、重试与截止时间判定。将时间、剩余额度、已提交检查点和已知操作状态作为输入。 | 候选队列 SQL、跨工作空间公平性、配额、计时、领取令牌、代次、事务写入与回合收口政策。回复已提交片段时如何收口仍由会话域决定。 |
-| `extensions/personal-agent.execution/operations.ts` 的 `Operations.loss`、`receipt` | 从已绑定并经宿主核验的事实决定保留当前状态、等待外部、核对、同身份重试或确认终态。保留原先对乱序、冲突、恢复不确定等证据的判定次序。 | 回执验真、原连接和操作匹配、接入去重、主动核对领取校验、备份恢复标记、授权或幂等证据核验、JSONL 提交，以及操作、步骤、通知和产物投影。 |
-| `Operations.prepare`、`dispatch` 和 `apps/host/src/storage/authority.ts` | SDK 提供类型化请求与结果语义。 | 冻结参数、原操作与审批绑定、资源键互斥、工作空间和代次检查、许可的事务式单次签发。由 Host 的现有 IPC 和 HTTP 入口调用。 |
-| `apps/host/src/storage`、运行时与各工具适配器 | 通过公开端口访问。 | JSONL、索引、快照和恢复；扩展启停、授权以及 MCP 或本机工具的实际 I/O。 |
+| `packages/host/src/domains/tasks/index.ts` 的 `Tasks.plan` | 计划步骤唯一性、依赖存在和无环性、已声明交付键检查。可用传入的当前交付键校验。 | 当前任务和需求版本、计划唯一提交、UUID 分配、实际能力与保留路由限制、依赖和步骤的事务写入。`Tasks.onWork` 的任务汇总继续由任务域执行。 |
+| `packages/host/src/domains/execution/queue.ts` 的 `WorkQueue.expire`、`tick` | 基于已读取事实的失联去向、重试与截止时间判定。将时间、剩余额度、已提交检查点和已知操作状态作为输入。 | 候选队列 SQL、跨工作空间公平性、配额、计时、领取令牌、代次、事务写入与回合收口政策。回复已提交片段时如何收口仍由会话域决定。 |
+| `packages/host/src/domains/execution/operations.ts` 的 `Operations.loss`、`receipt` | 从已绑定并经宿主核验的事实决定保留当前状态、等待外部、核对、同身份重试或确认终态。保留原先对乱序、冲突、恢复不确定等证据的判定次序。 | 回执验真、原连接和操作匹配、接入去重、主动核对领取校验、备份恢复标记、授权或幂等证据核验、JSONL 提交，以及操作、步骤、通知和产物投影。 |
+| `Operations.prepare`、`dispatch` 和 `packages/host/src/storage/authority.ts` | SDK 提供类型化请求与结果语义。 | 冻结参数、原操作与审批绑定、资源键互斥、工作空间和代次检查、许可的事务式单次签发。由 Host 的现有 IPC 和 HTTP 入口调用。 |
+| `packages/host/src/storage`、运行时与各工具适配器 | 通过公开端口访问。 | JSONL、索引、快照和恢复；扩展启停、授权以及 MCP 或本机工具的实际 I/O。 |
 
 抽取判定函数接收当前事实和时间。Host 在原事务中读取事实并应用结果。只迁移可纯化的分支，替换调用后删除重复逻辑。`authority.ts` 的接入沿用现有队列、事件、故障隔离和 HTTP/IPC 合同。
 
 | 可复用规则 | 输入和结果 |
 | --- | --- |
 | `validatePlan` | 输入计划和由调用方提供的交付键。返回唯一性、依赖、环路或交付键检查结果。宿主校验时使用当前需求版本的交付键。 |
-| `decideWorkerLoss` | 输入持久操作状态、是否允许续接、当前时间、工作截止时间和剩余尝试次数。返回重新就绪、确认未执行并结束、普通失败或保持原操作待核对。已派发且未确认的动作优先保留核对状态。 |
+| `decideWorkerLoss` | 输入持久操作状态、是否允许续接、当前时间、工作截止时间和剩余尝试次数。时间使用毫秒值。返回重新就绪、确认未执行并结束、普通失败或保持原操作待核对。已派发且未确认的动作优先保留核对状态。 |
 | `decideReceipt` | 输入当前操作及其代次、外部引用、外部序号和终态，已绑定的回执，以及经权威端确认的核对与重试条件。返回保留现状、等外部、核对、同身份重试或确认终态。Host 执行证据保存、租约更新和同一笔提交。 |
+
+恢复备份后，已登记派发代次的 Bash 工具仍要求核对回执匹配原代次。Host 核验设备能力及连接，再将该条件传给回执判定。
 
 ## 三条流程的实现验收
 

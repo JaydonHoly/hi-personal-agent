@@ -5,7 +5,8 @@ import {
   encodeFrame, FrameReader, hostCapability, protocolMajor, ProtocolError, sdkVersion, validateEnvelope,
 } from '@personal-agent/protocol';
 import type { Envelope, HostCalls, HostMethod } from '@personal-agent/protocol';
-import { createHostClient, type Extension, type HostTransport } from '@personal-agent/extension-sdk';
+import { createHostClient, type Extension, type ExtensionContext, type HostTransport } from '@personal-agent/extension-sdk';
+import { createHostExecution } from '../transport/execution.js';
 
 type Init = { action: 'initialize'; entry: string; instanceId: string; unavailableOptional: string[] };
 type Message = { ok: true; value: unknown } | { ok: false; error: { code: string; message: string; currentVersion?: string; retryAfterMs?: number } };
@@ -70,8 +71,10 @@ async function control(envelope: Envelope): Promise<void> {
   if (value.action === 'activate' && lifecycle === 'READY') {
     lifecycle = 'ACTIVE';
     pulse = setInterval(() => send('control', 'heartbeat', {}), 500);
-    extensionRun = Promise.resolve(extension.start({ host: createHostClient(call), signal: controller.signal,
-      unavailableOptional: scope.instance.unavailableOptional })).catch(() => {
+    const context: ExtensionContext = { host: createHostClient(call), signal: controller.signal,
+      unavailableOptional: scope.instance.unavailableOptional,
+      execution: (planner, query) => createHostExecution(call, query, planner) };
+    extensionRun = Promise.resolve(extension.start(context)).catch(() => {
       if (!controller.signal.aborted) exit(1);
     });
   } else if (value.action === 'drain') {

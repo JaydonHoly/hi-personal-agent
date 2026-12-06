@@ -46,7 +46,7 @@ const receiptProperties = {
 const receiptRequired = ['connectorId', 'receiptKey', 'evidenceRef'];
 const report = obj({
   ...lease, checkpointVersionId: id, outcome: literal('CHECKPOINT', 'WAITING', 'SUCCEEDED', 'FAILED', 'CANCELLED'),
-  outputVersionIds: array(id), result: {}, wait: obj({
+  outputVersionIds: array(id), result: {}, planRun: obj({ taskId: id, runId: id, revisionNo: counter }), wait: obj({
     reason: literal('USER', 'APPROVAL', 'EXTERNAL', 'RECONCILE', 'DEVICE', 'LIMIT', 'TIMER', 'RETRY'),
     wakeAt: date, deadlineAt: date, refId: id,
   }, ['reason']),
@@ -98,10 +98,12 @@ export const hostRequests = {
   'work.claim': validate(obj(command)),
   'work.renew': validate(obj(lease)),
   'work.report': validate(report),
-  'work.prepareOperation': validate(obj({ ...lease, connectorId: id, actionKind: string(128), params: {}, expectedResourceVersion: counter },
+  'work.prepareOperation': validate(obj({ ...lease, connectorId: id, actionKind: string(128), params: {}, expectedResourceVersion: counter,
+    operationSnapshot: { const: true } },
     [...Object.keys(lease), 'connectorId', 'actionKind', 'params'])),
   'work.authorizeDispatch': validate(dispatch),
-  'work.receipt': validate(obj({ ...receiptProperties, ...command, operationId: id, reconciliation }, [...receiptRequired, 'commandId', 'operationId'])),
+  'work.receipt': validate(obj({ ...receiptProperties, ...command, operationId: id, reconciliation,
+    notSent: obj({ dispatchAttempt: reconciliation }, []) }, [...receiptRequired, 'commandId', 'operationId'])),
   'turn.chunk': validate(obj({ ...lease, chunkSeq: counter, text: string(16_384) })),
 } satisfies Record<HostMethod, (payload: unknown) => unknown>;
 

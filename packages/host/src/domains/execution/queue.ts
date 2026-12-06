@@ -1,4 +1,5 @@
 import { createHmac, randomBytes, randomUUID } from 'node:crypto';
+import { decideWorkerLoss, type WorkerLossDecision } from '@personal-agent/execution-sdk';
 import type { LeaseRef, ReplyRoute, WorkClaim, WorkSpec } from '@personal-agent/protocol';
 import type { AgentConfig, DeviceCapability, WorkerIdentity } from '../../runtime/model.js';
 import { guard, hash, iso, json, must, parse, type Store } from '../../storage/store.js';
@@ -33,7 +34,8 @@ type EnqueueOptions = {
 export class WorkQueue {
   private readonly secret = randomBytes(32);
   onState: (work: WorkRow, state: string) => void = () => {};
-  onLoss: (work: WorkRow) => boolean = () => false;
+  onLoss = (work: WorkRow, canResume: boolean, now: number): WorkerLossDecision =>
+    decideWorkerLoss({ canResume, now, deadlineAt: work.deadline_at, attemptsRemaining: work.retry_limit - work.tries });
 
   constructor(private readonly db: Store, private readonly leaseMs: number, private readonly modelConnectorId?: string,
     private readonly bash?: AgentConfig['bash']) {}
@@ -215,23 +217,28 @@ export class WorkQueue {
         AND state='ACTIVE' RETURNING id`, attempt.id);
       if (!current) continue;
       const work = this.get(attempt.work_id);
-      if (this.onLoss(work)) continue;
       const lostStream = work.kind === 'REPLY' && (this.hasTurnTools(work.id) || Boolean(this.db.get(
         'SELECT 1 FROM turns WHERE workspace_id=:ws AND id=? AND last_chunk_seq>0', work.id)));
-      this.state(work, work.tries >= work.retry_limit || work.deadline_at <= now || lostStream ? 'FAILED' : 'READY');
+      this.settleLoss(work, !lostStream, now);
     }
   }
 
   tick(limit = 32): void {
     this.expire(undefined, limit);
+    const now = Date.now();
     for (const { id } of this.db.all<{ id: string }>(`SELECT id FROM work_items WHERE workspace_id=:ws
-      AND state IN ('READY', 'WAITING', 'BLOCKED') AND deadline_at<=? ORDER BY deadline_at LIMIT ?`, Date.now(), limit)) {
+      AND state IN ('READY', 'WAITING', 'BLOCKED') AND deadline_at<=? ORDER BY deadline_at LIMIT ?`, now, limit)) {
       const work = this.get(id);
       if (!['READY', 'WAITING', 'BLOCKED'].includes(work.state)) continue;
-      if (!this.onLoss(work)) this.state(work, 'FAILED');
+      this.settleLoss(work, false, now);
     }
     this.db.run(`UPDATE work_items SET state='READY', wait_reason=NULL WHERE workspace_id=:ws AND id IN (
       SELECT id FROM work_items WHERE workspace_id=:ws AND state='WAITING' AND wait_reason IN ('TIMER', 'RETRY', 'LIMIT')
        AND wake_at<=? AND deadline_at>? ORDER BY wake_at LIMIT ?)`, Date.now(), Date.now(), limit);
+  }
+
+  private settleLoss(work: WorkRow, canResume: boolean, now: number): void {
+    const decision = this.onLoss(work, canResume, now);
+    if (decision === 'READY' || decision === 'FAILED') this.state(work, decision);
   }
 }

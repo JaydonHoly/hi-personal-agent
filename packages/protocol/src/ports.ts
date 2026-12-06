@@ -70,11 +70,13 @@ export type ExternalReceipt = Readonly<{
 }>;
 
 export type WaitReason = 'USER' | 'APPROVAL' | 'EXTERNAL' | 'RECONCILE' | 'DEVICE' | 'LIMIT' | 'TIMER' | 'RETRY';
+export type PlanRun = { taskId: string; runId: string; revisionNo: string };
 export type WorkReport = LeaseRef & {
   outcome: 'CHECKPOINT' | 'WAITING' | 'SUCCEEDED' | 'FAILED' | 'CANCELLED';
   checkpointVersionId?: string;
   outputVersionIds?: readonly string[];
   result?: unknown;
+  planRun?: PlanRun;
   wait?: { reason: WaitReason; wakeAt?: string; deadlineAt?: string; refId?: string };
 };
 
@@ -107,8 +109,11 @@ export type PrepareOperation = LeaseRef & {
   actionKind: string;
   params: unknown;
   expectedResourceVersion?: string;
+  operationSnapshot?: true;
 };
-export type OperationPrepared = { operationId: string; paramsDigest: string; status: string; approvalId?: string };
+export type OperationPrepared = { operationId: string; paramsDigest: string; status: string; approvalId?: string;
+  dispatchGeneration?: string; externalRef?: string };
+export type WorkReceipt = ExternalReceipt & { operationId: string; notSent?: { dispatchAttempt?: ReconcileRef } };
 export type OperationDispatch = { permitted: boolean; operationId: string; dispatchGeneration: string; status: string; params?: unknown };
 export type ResolverResult = { kind: 'chat' } | { kind: 'scope'; scopeId: string } | { kind: 'needs_target' } |
   { kind: 'task'; title: string; objective: string; inputRefs: readonly Ref[]; constraints: string[]; acceptance: Acceptance };
@@ -131,7 +136,7 @@ export interface HostCalls {
   'work.report': { request: WorkReport; response: { status: string } };
   'work.prepareOperation': { request: PrepareOperation; response: OperationPrepared };
   'work.authorizeDispatch': { request: DeliveryClaim; response: OperationDispatch };
-  'work.receipt': { request: ExternalReceipt & { operationId: string }; response: { status: string } };
+  'work.receipt': { request: WorkReceipt; response: { status: string } };
   'turn.chunk': { request: LeaseRef & { chunkSeq: string; text: string }; response: { chunkSeq: string } };
 }
 

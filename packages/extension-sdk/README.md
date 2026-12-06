@@ -21,4 +21,6 @@ Use `host.work.claim` and the matching attempt to request dispatch. A `RECONCILE
 
 The caller supplies a transport when using `createHostClient` outside the managed extension process. Port types live in `@personal-agent/protocol`. The separately publishable gateway SDK accepts its own equivalent port types and does not depend on these packages.
 
+On hosts that supply `context.execution`, call `context.execution()` to use the Execution SDK over the existing work port. Pass a claimed `PLAN` to `context.execution(claim)` to submit that run's plan. A run query requires separately authorized read access.
+
 An approved adapter with the `credential.use` permission can call `host.credentials.read({ connectorId, credentialRef, attempt })` during assigned work. A channel receiver may use its own registered connection without a work attempt. Keep the returned API key in adapter memory and pass it directly to the provider. Business requests and evidence use the configuration reference.

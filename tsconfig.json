@@ -3,6 +3,7 @@
   "references": [
     { "path": "./packages/protocol" },
     { "path": "./packages/extension-sdk" },
+    { "path": "./packages/execution-sdk" },
     { "path": "./packages/gateway-sdk" },
     { "path": "./packages/agent-sdk" },
     { "path": "./packages/builtin" },

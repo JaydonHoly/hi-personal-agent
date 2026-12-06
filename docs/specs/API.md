@@ -120,11 +120,12 @@
 | 路径 | 响应 |
 | --- | --- |
 | `GET /workbench?viewId=...` | `{ streamEpoch, asOfSeq, focus, eventItems, taskItems, recentChats, pendingInputs }`。三个列表各带分页游标。浏览器保留自己当前的导航，只有恢复同一视图时应用 `focus`。 |
-| `GET /capabilities` | `{ connectorKinds, workerProtocol, activeConnectors }`。连接器类型与可用能力取自服务登记，设备领取中再次校验。 |
+| `GET /capabilities` | `{ connectorKinds, workerProtocol, activeConnectors, executionSdk? }`。`executionSdk: [1]` 声明支持步骤视图、操作快照和工作器未发证据。连接器类型与可用能力取自服务登记，设备领取中再次校验。 |
 | `GET /collections/{events\|tasks\|chats}?cursor=...&filter=...&q=...` | `{ items, nextCursor, asOfSeq }`。事件筛选 `unread/pending/closed`，任务筛选 `active/recent/archived`，普通会话支持最近活动和关键词搜索。 |
 | `GET /scopes/{scopeId}?before=...&limit=...` | `{ scope, timeline, asOfSeq, nextCursor }`。`scope` 含 `id, kind, title, state` 及对应业务 ID。时间轴项含 `seq, kind, recordId, summary` 和可用内容引用。事件范围含办理任务链接。 |
 | `GET /tasks/{taskId}/runs?cursor=...` | `{ task, items, nextCursor, asOfSeq }`。任务头至少返回 `id, homeScopeId, origin, revisionNo, currentRunId, status, version, archivedAt`。执行条目含状态、步骤摘要和产物引用。 |
 | `GET /runs/{runId}/trace?cursor=...` | `{ run, items, nextCursor, asOfSeq }`。记录含时间、序号、参与者、关联步骤、尝试、操作、模型、工具结果和限制。文件与大日志按产物引用读取。 |
+| `GET /runs/{runId}/trace?view=steps&cursor=...` | 使用工作区查询权限读取[执行 SDK 视图](execution.md)。每页返回 `{ run, mode, items, asOfSeq, nextCursor? }`。游标绑定本视图，步骤含当前等待、检查点和原操作引用。 |
 | `GET /inputs/{inputId}` | 输入的持久受理与归属状态。客户端恢复未得到确认的本地发送时使用。 |
 | `GET /turns/{turnId}/chunks?before=...&limit=...` | 分页读取回合已经提交的片段。返回 `turnId, lastChunkSeq, status, items, asOfSeq, nextCursor`。内置 Agent 回合可附 `failure: { code }` 和原工具操作摘要 `operations`。范围时间轴中的 `turn.chunks` 内容引用可用于恢复分段回复。 |
 | `GET /artifact-versions/{versionId}`、`GET /artifact-versions/{versionId}/content` | 分别读取版本、摘要、大小及来源，或读取内容。两者分别校验对该版本的访问权限。 |
@@ -153,13 +154,17 @@ Bash 操作变化沿用 `turn.changed` 及其正文游标。回合片段查询�
 | `POST /workers/{deviceId}/claims` | `{ commandId }`。返回 `204` 或 `{ work, purpose, attemptId, generation, leaseToken, expiresAt, spec, existingOperation? }`。`work` 为 `{ kind: "STEP", stepId, runId, revisionNo }` 或 `{ kind: "NOTIFICATION", notificationId }`。`purpose` 为 `EXECUTE`、`CONTROL` 或 `RECONCILE`，只读核对领取只能查证。能力取自服务登记。 |
 | `POST /attempts/{attemptId}/renew` | `{ commandId, leaseToken }`。延长有效领取并返回 `expiresAt`。过期、撤销或不属于该工作器时拒绝。 |
 | `POST /attempts/{attemptId}/report` | `{ commandId, leaseToken, checkpointVersionId?, outcome, outputVersionIds?, wait? }`。`outcome` 为 `CHECKPOINT`、`WAITING`、`SUCCEEDED`、`FAILED`、`CANCELLED`。等待类型、唤醒条件和期限与状态机一致。 |
-| `POST /attempts/{attemptId}/prepare-operation` | `{ commandId, leaseToken, connectorId, actionKind, params, expectedResourceVersion? }`。冻结步骤或通知的外部动作，返回 `{ operationId, paramsDigest, status, approvalId? }`。已有操作必须匹配已冻结参数。 |
+| `POST /attempts/{attemptId}/prepare-operation` | `{ commandId, leaseToken, connectorId, actionKind, params, expectedResourceVersion?, operationSnapshot? }`。冻结步骤的外部动作并返回 `{ operationId, paramsDigest, status, approvalId? }`。已有操作必须匹配已冻结参数。`operationSnapshot: true` 读取当前操作状态，并附 `dispatchGeneration` 和可用的 `externalRef`。 |
 | `POST /operations/{operationId}/dispatch` | `{ commandId, attemptId, leaseToken }`。操作获准时持久登记本次 `dispatchGeneration`。**只有首次有效响应**附 `{ permitted: true, operationId, dispatchGeneration, params }`。重发返回已登记状态及 `permitted: false`。响应丢失走核对。 |
 | `POST /operations/{operationId}/receipts` | `{ commandId, connectorId, receiptKey, dispatchGeneration?, externalRef?, externalSequence?, evidenceRef, outcome?, effect? }`。允许有认证凭据的适配器提交原操作的证据。`effect` 为 `NONE`、`APPLIED`、`PARTIAL` 或 `UNKNOWN`。当前步骤能否结束由执行状态和证据决定。 |
 
 已登记 Agent 能力的设备可领取对应工作身份。`agent.resolve` 为 `{ kind: "RESOLVE_INPUT", inputId }`，`agent.reply` 为 `{ kind: "REPLY", turnId }`，`agent.plan` 为 `{ kind: "PLAN", runId, revisionNo }`。核对领取返回原操作上下文。主动查证的证据通过独立回执键登记，可附 `reconciliation: { attemptId, leaseToken }`。宿主校验领取仍有效且属于原操作。
 
 Bash 工作用 `agent.tool.bash@1` 与 `connector.<connectorId>@1` 配对的设备领取。该能力可收到 `work: { kind: "TURN_TOOL", turnId }`。冻结规格含 `callRef, action, connectorId, params, resourceKey`。领取带有 `existingOperation`，直接以其 `operationId` 申请派发。工作器仅在 `permitted: true` 时执行许可中的冻结参数。Bash 回执必须携带派发代次。变更或停用配置后，具备原连接及能力的设备仍可核对原操作。Bash 专用连接只向回合工具授权派发。
+
+提交计划时，`result` 包含 `steps`。Execution SDK 同时提交 `planRun: { taskId, runId, revisionNo }`。宿主在落库事务中核验该引用与有效的 `PLAN` 领取一致。
+
+计划步骤的工作器可用 `notSent: { dispatchAttempt?: { attemptId, leaseToken } }` 报告本可重试的未发证据。报告需带 `FAILED`、`NONE`、派发代次和证据引用。宿主核验原派发领取或有效的 `reconciliation` 领取。只有原请求已无法生效、当前规则仍允许且额度充足时才可沿原操作重试。
 
 外部结果核对和已登记作业的回执接入使用原 `operationId`。等待外部结果的步骤已经释放执行领取。回执可以在原工作器离线后被处理。过期工作器的普通步骤报告不能推进当前步骤。已核实的外部事实仍可记录在原操作下。
 

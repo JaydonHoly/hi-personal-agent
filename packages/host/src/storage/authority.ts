@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import type { AdvanceCheckpoint, CredentialRequest, DeliveryClaim, DeliveryReport, ExternalReceipt, HostCalls, HostMethod, LeaseRef,
+import type { ExecutionPage, OperationState, StepState, Wait } from '@personal-agent/execution-sdk';
+import type { AdvanceCheckpoint, CredentialRequest, DeliveryClaim, DeliveryReport, HostCalls, HostMethod, LeaseRef,
   OperationDispatch, DispatchResult, PlanResult, PrepareOperation, ReplyResult, ResolverResult, VerifiedInput, WorkReport } from '@personal-agent/protocol';
 import type { ToolCall } from '@personal-agent/builtin/agent-adapter';
 import { Access } from '../domains/access/index.js';
@@ -48,7 +49,7 @@ export class Authority {
     this.events = new Events(this.db, this.sessions);
     this.tasks = new Tasks(this.db, this.queue, this.sessions, work => this.ops.cancelTurnTool(work));
     this.registry = new Registry(this.db, config);
-    this.queue.onLoss = work => this.ops.loss(work);
+    this.queue.onLoss = (work, canResume, now) => this.ops.loss(work, canResume, now);
     this.queue.onState = (work, state) => {
       if (work.kind === 'REPLY') {
         if (state === 'RUNNING') this.sessions.turnStatus(work.id, 'RUNNING');
@@ -60,6 +61,7 @@ export class Authority {
       else this.tasks.onWork(work, state);
     };
     try {
+      while (this.db.transaction(() => this.ops.recoverPartial(16, runId => this.tasks.recoverTurnTool(runId))) === 16) {}
       this.db.transaction(() => {
         const oldWorkers = new Set(this.registry.bootRecovery());
         for (const { worker_id } of this.db.all<{ worker_id: string }>("SELECT DISTINCT worker_id FROM attempts WHERE workspace_id=:ws AND state='ACTIVE'")) {
@@ -419,12 +421,10 @@ export class Authority {
       }
       case 'work.authorizeDispatch': return this.ops.dispatch(worker, input as DeliveryClaim, false);
       case 'work.receipt': {
-        const { commandId, reconciliation, ...request } = input as ExternalReceipt & { operationId: string };
+        const request = input as HostCalls['work.receipt']['request'];
         guard(operationConnectors.includes(request.connectorId), 'FORBIDDEN', 'Connector is outside the worker scope');
-        return this.db.command(worker.id, commandId, [method, input], () => this.ops.receipt(request, {
-          verifiedReconciliation: this.ops.verifyReconciliation(worker, request.operationId, commandId, reconciliation),
-          bashAuthorized: toolConnectors.includes(request.connectorId),
-        }));
+        return this.db.command(worker.id, request.commandId, [method, input], () =>
+          this.ops.workReceipt(worker, request, toolConnectors.includes(request.connectorId)));
       }
       case 'turn.chunk': {
         const request = input as HostCalls['turn.chunk']['request'];
@@ -441,6 +441,8 @@ export class Authority {
     return this.db.command(worker.id, report.commandId, ['work.report', report], () => {
       const { work, attempt } = this.queue.effective(worker, report);
       guard(attempt.purpose !== 'RECONCILE' && work.kind !== 'DELIVERY', 'FORBIDDEN', 'This attempt requires external evidence');
+      guard(!report.planRun || work.kind === 'PLAN' && report.outcome === 'SUCCEEDED',
+        'STATE_CONFLICT', 'Plan submission requires a planning attempt');
       const artifactIds = [report.checkpointVersionId, ...report.outputVersionIds ?? []].filter(id => id !== undefined);
       if (artifactIds.length) {
         const owner = worker.kind === 'instance';
@@ -449,7 +451,10 @@ export class Authority {
         for (const id of artifactIds) this.artifacts.version({ id: worker.id, owner }, id);
       }
       if (report.outcome === 'CHECKPOINT' || report.outcome === 'WAITING') {
-        if (work.connector_id && this.ops.loss(work)) return { status: this.queue.get(work.id).state };
+        if (work.connector_id) {
+          const loss = this.ops.loss(work, true, Date.now());
+          if (loss === 'RECONCILE' || loss === 'RESOLVE_UNSENT') return { status: this.queue.get(work.id).state };
+        }
         const wait = report.wait;
         guard(wait, 'BAD_REQUEST', 'Waiting work requires a wake condition');
         guard(['USER', 'DEVICE', 'LIMIT', 'TIMER', 'RETRY'].includes(wait.reason) &&
@@ -467,7 +472,7 @@ export class Authority {
           this.queue.holdUnsent(work, 'RETRY', Date.now() + 500);
           return { status: 'WAITING' };
         }
-        if (work.kind === 'PLAN') this.tasks.plan(work, outcomeContracts.plan(report.result) as PlanResult);
+        if (work.kind === 'PLAN') this.tasks.plan(work, outcomeContracts.plan(report.result) as PlanResult, report.planRun);
         if (work.kind === 'REPLY') {
           const reply = outcomeContracts.reply(report.result) as ReplyResult;
           if (reply.artifactVersionIds.length && worker.kind === 'instance') {
@@ -494,7 +499,7 @@ export class Authority {
   }
 
   capabilities() {
-    return { workerProtocol: [1], connectorKinds: ['gateway'], activeConnectors: this.db.all<{ connectorId: string }>(
+    return { workerProtocol: [1], executionSdk: [1], connectorKinds: ['gateway'], activeConnectors: this.db.all<{ connectorId: string }>(
       `SELECT substr(capability, length('gateway.delivery.')+1) AS connectorId FROM capability_bindings
         WHERE workspace_id=:ws AND capability LIKE 'gateway.delivery.%' AND active=1`).map(row => row.connectorId),
     configuredConnectors: this.db.all(`SELECT id, kind, credential_ref AS credentialRef, CAST(version AS TEXT) AS version
@@ -558,6 +563,34 @@ export class Authority {
       ORDER BY execution_entries.seq DESC LIMIT ?`, id, after, limit + 1);
     const { items: page, ...cursor } = this.positionPage(items, limit);
     return { run, ...cursor, items: page.map(({ payload, createdAt, ...row }) => ({ ...row, data: parse(payload), createdAt: iso(createdAt) })) };
+  }
+  runExecution(id: string, after: number, limit: number) {
+    const run = must(this.db.get<ExecutionPage['run'] & { mode: ExecutionPage['mode'] }>(
+      'SELECT id AS runId, task_id AS taskId, CAST(revision_no AS TEXT) AS revisionNo, mode FROM runs WHERE workspace_id=:ws AND id=?', id));
+    const rows = this.db.all<{ position: number; stepId: string; state: StepState | 'RECONCILE'; wakeAt: number; deadlineAt: number;
+      reason: Wait['reason'] | null; checkpoint: string | null; operationId: string | null; operationStatus: OperationState;
+      dispatchGeneration: string; externalRef: string | null; approvalId: string | null }>(
+      `SELECT w.rowid AS position, w.id AS stepId, w.state, w.wake_at AS wakeAt, w.deadline_at AS deadlineAt,
+      w.wait_reason AS reason, w.checkpoint_version_id AS checkpoint, o.id AS operationId, o.status AS operationStatus,
+      CAST(o.dispatch_generation AS TEXT) AS dispatchGeneration, o.external_ref AS externalRef, a.id AS approvalId
+      FROM work_items w LEFT JOIN operations o ON o.workspace_id=w.workspace_id AND o.work_id=w.id
+      LEFT JOIN approvals a ON a.workspace_id=o.workspace_id AND a.operation_id=o.id AND w.wait_reason='APPROVAL'
+      WHERE w.workspace_id=:ws AND w.run_id=? AND w.kind='STEP' AND w.rowid<? ORDER BY w.rowid DESC LIMIT ?`, id, after, limit + 1);
+    const { items, ...page } = this.positionPage(rows, limit);
+    const { mode, ...ref } = run;
+    return { ...page, mode, run: ref, items: items.map((row): ExecutionPage['items'][number] => ({
+      stepId: row.stepId, state: row.state === 'RECONCILE' ? 'WAITING' : row.state,
+      checkpointVersionId: row.checkpoint ?? undefined,
+      wait: row.reason && (row.state === 'RECONCILE' || row.state === 'WAITING') ? {
+        reason: row.reason,
+        wakeAt: ['TIMER', 'RETRY', 'LIMIT', 'EXTERNAL', 'RECONCILE'].includes(row.reason) ? iso(row.wakeAt) : undefined,
+        deadlineAt: row.state === 'WAITING' ? iso(row.deadlineAt) : undefined,
+        refId: row.reason === 'APPROVAL' ? row.approvalId ?? undefined :
+          row.state === 'RECONCILE' ? row.operationId ?? undefined : undefined,
+      } : undefined,
+      operation: row.operationId ? { operationId: row.operationId, status: row.operationStatus,
+        dispatchGeneration: row.dispatchGeneration, externalRef: row.externalRef ?? undefined } : undefined,
+    })) };
   }
   private positionPage<T extends { position: number }>(items: T[], limit: number) {
     const page = items.slice(0, limit);

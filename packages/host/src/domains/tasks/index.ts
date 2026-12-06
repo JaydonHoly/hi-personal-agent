@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import type { Acceptance, PlanResult, Ref } from '@personal-agent/protocol';
+import { validatePlan } from '@personal-agent/execution-sdk';
+import type { Acceptance, PlanResult, PlanRun, Ref } from '@personal-agent/protocol';
 import { digest, guard, iso, json, must, parse, type Store } from '../../storage/store.js';
 import type { WorkQueue, WorkRow } from '../execution/queue.js';
 import type { Sessions } from '../sessions/index.js';
@@ -122,29 +123,26 @@ export class Tasks {
     }
   }
 
-  plan(work: WorkRow, plan: PlanResult): void {
+  plan(work: WorkRow, plan: PlanResult, target?: PlanRun): void {
     const run = this.run(work.run_id!);
     const task = this.get(run.task_id);
     guard(run.id === task.current_run_id && run.mode === 'ACTIVE' && !run.plan_digest,
       'STATE_CONFLICT', 'Plan no longer belongs to the current execution');
+    guard(!target || target.taskId === task.id && target.runId === run.id && target.revisionNo === String(run.revision_no),
+      'STATE_CONFLICT', 'Plan does not belong to this execution and revision');
     const revision = this.revision(task.id, run.revision_no);
-    const keys = new Map(plan.steps.map(step => [step.key, randomUUID() as string]));
-    guard(keys.size === plan.steps.length, 'BAD_REQUEST', 'Step keys must be unique');
     const outputKeys = new Set(revision.acceptance.outputs.map(output => output.key));
-    const waiting = new Map(plan.steps.map(step => [step.key, new Set(step.dependsOn)]));
+    const validation = validatePlan(plan, outputKeys);
+    if (!validation.valid) guard(false, 'BAD_REQUEST', {
+      DUPLICATE_STEP: 'Step keys must be unique',
+      DUPLICATE_DEPENDENCY: 'Step dependencies must be unique',
+      UNKNOWN_DEPENDENCY_OR_OUTPUT: 'Unknown step dependency or output key',
+      DEPENDENCY_CYCLE: 'Plan contains a dependency cycle',
+    }[validation.code]);
+    const keys = new Map(plan.steps.map(step => [step.key, randomUUID() as string]));
     for (const step of plan.steps) {
-      guard(step.outputKeys.every(key => outputKeys.has(key)) && step.dependsOn.every(key => keys.has(key)),
-        'BAD_REQUEST', 'Unknown step dependency or output key');
       guard(step.action !== 'channel.send' && step.capability !== 'gateway.delivery' && !step.capability.startsWith('gateway.delivery.'),
         'FORBIDDEN', 'Plans cannot invoke the channel delivery route');
-    }
-    while (waiting.size) {
-      const ready = [...waiting].filter(([, dependencies]) => dependencies.size === 0);
-      guard(ready.length, 'BAD_REQUEST', 'Plan contains a dependency cycle');
-      for (const [key] of ready) {
-        waiting.delete(key);
-        for (const dependencies of waiting.values()) dependencies.delete(key);
-      }
     }
     for (const step of plan.steps) {
       this.queue.enqueue(keys.get(step.key)!, step.capability, { ...step, kind: 'STEP', taskId: task.id, runId: run.id, revisionNo: String(run.revision_no) },
@@ -184,6 +182,11 @@ export class Tasks {
     this.db.run('INSERT INTO execution_entries VALUES(:ws, ?, ?, ?, NULL, ?, ?, ?, ?)',
       run.id, seq, work.id, 'work.changed', 'host', json({ state }), Date.now());
     if (work.kind !== 'TURN_TOOL' || !terminal.has(run.status)) this.aggregate(run.id);
+  }
+
+  recoverTurnTool(runId: string): void {
+    const { status } = this.run(runId);
+    if (status === 'FAILED' || status === 'CANCELLED') this.aggregate(runId);
   }
 
   private hasUnsettledTurnTool(runId: string): boolean {

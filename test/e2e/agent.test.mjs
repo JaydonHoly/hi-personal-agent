@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { eventually, fixture, lease } from '../fixtures/host.mjs';
 import { prepareRestoredWorkspace } from '../../packages/host/dist/index.js';
+import { Store } from '../../packages/host/dist/storage/store.js';
 
 test('the host Agent keeps Bash effects on their original operation across restart and new turns', async t => {
   const requests = [];
@@ -310,4 +311,23 @@ test('the host Agent keeps Bash effects on their original operation across resta
   }
   assert.deepEqual(events, [{ status: 'COMPLETED', lastChunkSeq: queued.lastChunkSeq }]);
   assert(!(await readFile(join(f.journalDirectory, 'events.jsonl'), 'utf8')).includes(key));
+
+  await f.restart(() => {
+    const store = new Store(f.journalDirectory, f.config.workspaceId, f.config.ownerId);
+    try {
+      store.transaction(() => store.run(`UPDATE operations SET effect='PARTIAL' WHERE workspace_id=:ws AND id=?`,
+        unfinished.operationId));
+    } finally { store.close(); }
+    prepareRestoredWorkspace(f.journalDirectory, f.config.workspaceId, f.config.ownerId);
+  });
+  assert.equal((await failing.task()).status, 'WAITING_EXTERNAL');
+  const recoveredTool = await getClaim('RECONCILE');
+  assert.equal(recoveredTool.existingOperation.operationId, unfinished.operationId);
+  const recoveryLease = { attemptId: recoveredTool.attemptId, leaseToken: recoveredTool.leaseToken };
+  assert.equal((await receipt(unfinished.operationId, unfinished.dispatchGeneration, 'plan-failure-restored-proof', 'FAILED',
+    'NONE', recoveryLease)).data.status, 'RESOLVED');
+  assert.equal((await failing.task()).status, 'FAILED');
+  assert.equal((await receipt(unfinished.operationId, unfinished.dispatchGeneration, 'late-partial', 'FAILED',
+    'PARTIAL')).data.status, 'RECONCILE');
+  assert.equal((await failing.task()).status, 'FAILED');
 });

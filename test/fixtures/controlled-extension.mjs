@@ -6,7 +6,7 @@ const endpoint = url + '/' + name;
 
 export default {
   provides: capabilities,
-  async start({ host, signal }) {
+  async start({ host, signal, execution }) {
     while (!signal.aborted) {
       const next = await fetch(endpoint, { signal });
       if (next.status === 204) {
@@ -25,7 +25,9 @@ export default {
         continue;
       }
       try {
-        const result = await host[port][method](input, signal);
+        const result = port === 'execution'
+          ? await execution(input.planner)[method](input.request, signal)
+          : await host[port][method](input, signal);
         await fetch(endpoint, { method: 'POST', body: JSON.stringify({ id, result }), signal });
       } catch (error) {
         await fetch(endpoint, { method: 'POST', body: JSON.stringify({ id, error: error.code ?? error.message }), signal });

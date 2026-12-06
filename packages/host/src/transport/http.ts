@@ -314,10 +314,12 @@ export function createTransport(authority: AuthorityClient, supervisor: Supervis
     const run = path.match(/^\/runs\/([^/]+)\/trace$/);
     if (task || run) {
       const id = issueId((task ?? run)![1]);
-      const namespace = `${task ? 'task' : 'run'}:${id}`;
-      const { nextPosition, ...data } = await authority.call(task ? 'taskRuns' : 'runTrace',
+      const steps = run && url.searchParams.get('view') === 'steps';
+      const namespace = `${task ? 'task' : steps ? 'run-steps' : 'run'}:${id}`;
+      const { nextPosition, ...data } = await authority.call(task ? 'taskRuns' : steps ? 'runExecution' : 'runTrace',
         [id, position(namespace, url.searchParams.get('cursor'), Number.MAX_SAFE_INTEGER), size(url)]);
-      return respond(res, 200, { ...data, nextCursor: cursor(namespace, nextPosition) });
+      const nextCursor = cursor(namespace, nextPosition);
+      return respond(res, 200, { ...data, nextCursor: steps ? nextCursor ?? undefined : nextCursor });
     }
     throw new ProtocolError('NOT_FOUND', 'Read endpoint is unavailable');
   }

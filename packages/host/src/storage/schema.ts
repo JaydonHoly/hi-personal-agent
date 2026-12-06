@@ -227,6 +227,7 @@ CREATE TABLE IF NOT EXISTS operations (
 ) STRICT;
 CREATE INDEX IF NOT EXISTS live_resource ON operations(workspace_id, connector_id, resource_key)
   WHERE status IN ('PREPARED', 'DISPATCHED', 'WAIT_EXTERNAL', 'RECONCILE');
+CREATE INDEX IF NOT EXISTS unresolved_partial ON operations(workspace_id, id) WHERE status='RESOLVED' AND effect='PARTIAL';
 CREATE INDEX IF NOT EXISTS operation_external_ref ON operations(workspace_id, connector_id, external_ref);
 CREATE TABLE IF NOT EXISTS operation_dispatches (
   workspace_id TEXT NOT NULL, operation_id TEXT NOT NULL, generation INTEGER NOT NULL,

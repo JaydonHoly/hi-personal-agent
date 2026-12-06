@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
+import type { WorkerExecution } from '@personal-agent/execution-sdk';
 import { ProtocolError } from '@personal-agent/protocol';
-import type { Capability, DispatchResult, HostCalls, HostMethod, IntakeResult } from '@personal-agent/protocol';
+import type { Capability, DispatchResult, HostCalls, HostMethod, IntakeResult, WorkSpec } from '@personal-agent/protocol';
 
 export { replyResourceScope } from '@personal-agent/protocol';
 export type {
@@ -69,6 +70,7 @@ export type HostClient = ReturnType<typeof createHostClient>;
 
 export type ExtensionContext = Readonly<{
   host: HostClient;
+  execution?: WorkerExecution<WorkSpec>;
   signal: AbortSignal;
   unavailableOptional: readonly string[];
 }>;

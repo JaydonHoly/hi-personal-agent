@@ -45,8 +45,17 @@ importers:
         specifier: 5.9.3
         version: 5.9.3
 
+  packages/execution-sdk:
+    devDependencies:
+      typescript:
+        specifier: 5.9.3
+        version: 5.9.3
+
   packages/extension-sdk:
     dependencies:
+      '@personal-agent/execution-sdk':
+        specifier: workspace:^
+        version: link:../execution-sdk
       '@personal-agent/protocol':
         specifier: workspace:^
         version: link:../protocol
@@ -62,6 +71,9 @@ importers:
       '@personal-agent/builtin':
         specifier: workspace:^
         version: link:../builtin
+      '@personal-agent/execution-sdk':
+        specifier: workspace:^
+        version: link:../execution-sdk
       '@personal-agent/extension-sdk':
         specifier: workspace:^
         version: link:../extension-sdk
