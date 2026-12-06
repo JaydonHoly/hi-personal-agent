@@ -10,41 +10,94 @@
 
 任务步骤和计划检查时间保存在工作空间记录中。宿主调度到期且可领取的工作。事件读取、模型推理、文件解析、工具调用及结果核对由对应扩展承担。已公开的工业工具通过通用 MCP 连接器调用。原生软件和外部作业由提供方所在设备或服务管理。单机部署时各角色可以共用主机。受管部署按已认证的工作区隔离状态。权威日志和产物目录位于宿主控制的存储中。
 
-## 模块归属和关系
+## 包结构和依赖
+
+产品、宿主、SDK 和随产品交付的扩展源码统一放在 `packages/`。每个顶层目录是一个 workspace 包。仓库级文档、验证和构建入口分别在 `docs/`、`test/` 和 `scripts/`。以下是目标目录结构。
+
+```text
+packages/
+  personal-ui/
+    src/{shell,state,contributions}/
+  host/
+    src/{runtime,transport,storage}/
+    src/domains/{access,artifacts,events,execution,sessions,tasks}/
+  protocol/
+    schema/
+    src/
+  builtin/
+    skills/{extension-creator,ind-bridge}/
+    extensions/{agent-adapter,local-tools,mcp-connector}/
+  channel-gateway/
+  extension-sdk/
+  agent-sdk/
+  execution-sdk/
+  gateway-sdk/
+  client-sdk/
+```
+
+### 包依赖图
+
+箭头指向被依赖的包。标有「产物」的箭头表示发布和装配依赖。运行时消息流见下文的数据流图。
 
 ```mermaid
 flowchart LR
-    C["浏览器工作台"] <-->|同源 HTTP 与 SSE| H["统一扩展宿主<br/>入口、授权、事务和调度"]
-    B["外部消息渠道"] <-->|渠道协议| G["可选渠道网关"]
-    G <-->|同一受理合同| H
-    M["安装与诊断入口"] --> H
-    H -->|空间创建、授权与管理| A["系统登记与空间生命周期"]
-    A -->|归档冻结新业务；保留原操作核对| D
-    H -->|可信短事务| D["会话、事件、任务、执行<br/>授权规则与产物扩展"]
-    D -->|各自记录| S["权威存储与变更流"]
-    H <-->|统一协议与领取| W["Agent、模型、工具与渠道扩展"]
-    W <-->|受控派发| R["本地或远程设备"]
-    H -->|等待恢复或明确不可用| C
+    UI["personal-ui · 产品界面"] --> C["client-sdk · 可复用客户端"]
+    H["host · 统一底座"] -->|静态产物| UI
+    H --> P["protocol · Schema 与编解码"]
+    H --> E["extension-sdk · 宿主端口与生命周期入口"]
+    E --> P
+    H --> X["execution-sdk · 持久执行端口与逻辑"]
+    H -->|默认清单与产物| B["builtin · 内置 Skill 与扩展"]
+    B -->|扩展产物| CG["channel-gateway · 产品渠道适配扩展"]
+    B -->|本机工具和 MCP 适配| E
+    B -->|Agent 适配| A["agent-sdk · 单回合与模型能力"]
+    CG --> E
+    CG --> G["gateway-sdk · 渠道受理和投递"]
 ```
 
-| 代码目录 | 权威状态与对外职责 |
+| 包 | 职责与依赖边界 |
 | --- | --- |
-| `apps/workbench/src` | 浏览器壳、设备导航状态、快照、变更游标和界面贡献挂载。 |
-| `apps/host/src/runtime`、`transport`、`storage` | 统一 HTTP 与 SSE 入口、工作区与扩展生命周期、认证授权、事务协调、调度、工作区序号、在线焦点和备份。 |
-| `packages/protocol`、`packages/extension-sdk` | Personal Agent 宿主的消息封套、生命周期及受控服务端口。 |
-| `packages/agent-sdk`、`packages/execution-sdk`、`packages/client-sdk`、`packages/gateway-sdk` | 独立可发布的业务能力。外部系统注入自己的端口，宿主适配层注入工作区端口。见 [SDK 合同](specs/sdk.md)。 |
-| `extensions/personal-agent.sessions` | 普通会话、原文、范围、时间轴引用、回合和发布片段。按有效归属提供上下文。 |
-| `extensions/personal-agent.events` | 订阅及游标、事件、已读和处置状态、通知与渠道投递记录。根据规则提出任务命令。 |
-| `extensions/personal-agent.tasks` | 任务来源、版本、当前执行、计划、步骤状态、成果与归档。决定该任务下一步和当前状态。 |
-| `extensions/personal-agent.execution` | 领取与尝试、外部操作身份、操作状态、回执和核对。通过任务合同提交可推进的结果。 |
-| `extensions/personal-agent.access` | 用户审批和业务授权规则。提供供宿主执行的判定依据。凭据由宿主管理。 |
-| `extensions/personal-agent.artifacts` | 上传、文件版本、哈希、储存位置和受授权读取。 |
-| `extensions/personal-agent.mcp-connector` | 复用官方 MCP 客户端，将服务公布的能力、调用结果和外部作业回执接入底座。 |
-| `extensions/<publisher>.<name>` | 外部渠道网关、Agent、模型、工具、通知通道和界面贡献。各扩展注册能力，由宿主调度。 |
+| `personal-ui` | 浏览器应用。负责三栏界面、设备焦点、导航、草稿和界面贡献挂载。通过 `client-sdk` 连接宿主。 |
+| `host` | 产品宿主。负责公开 HTTP 与 SSE、工作空间和扩展生命周期、认证、配置、资源调度及权威 JSONL 提交。用 `protocol` 校验消息和清单，用 `extension-sdk` 驱动受管适配入口，用 `execution-sdk` 对接执行端口。 |
+| `protocol` | 共享 Manifest、消息封套、端口输入输出和工作记录。提供类型、运行时校验和帧编解码。宿主、扩展客户端和宿主内部状态所有者共用合同。 |
+| `builtin` | 私有产品包。提供默认 Skill、扩展及其产物清单。宿主使用现有扩展注册和 Skill 目录装配。每个非核心实例按各自的 Manifest 和运行环境启动。 |
+| `channel-gateway` | 产品的渠道适配扩展。通过 `extension-sdk` 接入宿主，通过 `gateway-sdk` 复用受理、投递和核对合同。作为独立构建单元供 `builtin` 装配。 |
+| `extension-sdk` | 供扩展作者声明入口、使用类型化宿主端口和注入传输。共享协议来自 `protocol`。安装、权限和实例状态由宿主维护。 |
+| `agent-sdk` | 提供单回合运行、上下文装配、模型适配及工具调用端口。Personal Agent 适配器注入已归属输入、工具端口和回合事件接收方。 |
+| `execution-sdk` | 提供执行计划提交、领取、报告、查询和接续逻辑。调用方提供持久状态、授权、领取和操作记录端口。Personal Agent 的执行域持有权威记录。 |
+| `gateway-sdk` | 提供 `receive` 和 `publish`。调用方注入受理、一次性派发授权及发送端口。渠道适配器负责平台身份和回复路由。 |
+| `client-sdk` | 提供发送、命令、查询、订阅和断线恢复。Personal Agent 的适配实现走公开 HTTP API 和 SSE。外部应用可以注入自己的传输与渲染。 |
+
+四个业务 SDK 使用各自的公开类型和注入端口。通过 Personal Agent 宿主运行时，由适配层映射工作空间、协议消息和业务状态。`extension-sdk` 与 `protocol` 可独立打包，提供兼容宿主协议所需的合同。五个 SDK 的接口见 [SDK 合同](specs/sdk.md)。
+
+### 内置资源与扩展
+
+`builtin/skills/extension-creator` 提供创建、校验和交付扩展的流程。`builtin/skills/ind-bridge` 装配 IAP-SDK 发布的固定版本。宿主登记 Skill 的身份和版本，在当前任务需要时提供给 Agent 的上下文端口。
+
+`builtin/extensions/local-tools` 提供 Shell 和文件工具。宿主先核验工作空间、资源、执行授权与隔离条件，再交给对应执行器。`mcp-connector` 将 MCP 工具和作业证据映射到统一执行端口。`agent-adapter` 将已领取的回合转交 `agent-sdk`，把输出归入原回合。内置和独立安装的扩展共用能力发现、许可和实例回收规则。
+
+插件可选地声明工具、上下文和 UI 贡献。宿主登记贡献和版本。工具交给对应执行器，相关上下文交给 Agent 装配，UI 贡献由宿主按对象和授权选择，再由 `personal-ui` 在开放位置按需挂载。适配器或界面贡献不可用时，宿主撤下受影响的路由，保留原业务记录和通用详情。
+
+### 宿主内的业务所有者
+
+可信事务扩展随 `host` 构建。按域保留原有状态所有权和事务边界。
+
+| `host/src/domains/` | 权威状态 |
+| --- | --- |
+| `sessions` | 会话、原文、范围、时间轴、回合与已提交片段。 |
+| `events` | 订阅、来源游标、事件、处置与通知记录。 |
+| `tasks` | 任务版本、当前执行、依赖计划、成果和归档。 |
+| `execution` | 工作领取、尝试、外部操作、回执与核对。 |
+| `access` | 业务授权和审批。宿主管理实际凭据。 |
+| `artifacts` | 上传、产物版本、完整性和受授权读取。 |
 
 跨域由宿主通过已登记的能力合同调用状态所有者。Tasks 的计划包含步骤依赖和状态。Execution 保存领取、操作和回执事实。Tasks 判断该事实对步骤和任务的影响。Events 根据明确办理条件和对应结果收口。Sessions 按已绑定的范围提供上下文。可信扩展保留原业务事务边界。外部扩展通过命令和持久事实协作。查询接口返回限于调用者权限的视图。
 
 非核心扩展故障只撤下其能力路由及受影响的依赖。受影响的任务进入等待或核对。宿主控制面继续管理扩展和冻结派单。进程、权限、配额和前端回落的验收边界见[扩展合同](specs/extensions.md)。
+
+### 现有目录归并
+
+`apps/host` 归入 `packages/host`。现有 `extensions/personal-agent.channel-gateway` 归入 `packages/channel-gateway`，沿用包名和 Manifest 身份。现有六个可信事务扩展归入 `packages/host/src/domains/`。迁移时同步修改 workspace、构建与测试路径，保留领域合同、公开 URL、存储目录和持久身份。
 
 ```mermaid
 flowchart LR
@@ -58,13 +111,13 @@ flowchart LR
 
 ## 前端工作台
 
-前端由 `apps/workbench` 提供。左侧事件和右侧用户任务默认可折叠。中间保留一个输入入口，按当前焦点显示普通对话、事件详情或任务对话。普通会话从中间顶部的历史入口找回。进度、待办和产物使用通用组件。详细步骤从原任务或事件展开。
+前端由 `packages/personal-ui` 提供。左侧事件和右侧用户任务默认可折叠。中间保留一个输入入口，按当前焦点显示普通对话、事件详情或任务对话。普通会话从中间顶部的历史入口找回。进度、待办和产物使用通用组件。详细步骤从原任务或事件展开。
 
 | 前端模块 | 职责 |
 | --- | --- |
 | `shell` | 负责三栏、焦点、草稿与阅读位置、发送和返回。用同一组通用视图显示事件、任务、进度、执行详情和产物。 |
 | `state` | 使用 `client-sdk` 连接宿主的 [HTTP API 和 SSE](specs/API.md)，提交命令、读取快照、合并变更。按对象、版本与焦点序号应用回复和状态，保留本地待发输入。 |
-| 界面贡献 | 插件可选择贡献预览或专用详情，由工作台按需装配。已有工具、Skill 和声明式组合可直接使用通用视图。 |
+| `contributions` | 按宿主授权挂载预览、专用详情或操作。插件卸载、对象切换或授权变化时关闭原挂载。 |
 
 前端立即回显输入，以持久接收回执显示是否已发送。任务状态、权限判定和外部结果以宿主提交的状态为准。切换视图保留原草稿、回复及后台执行。SSE 断线后按工作区游标接续。对象快照只覆盖自身状态。
 
@@ -82,20 +135,31 @@ flowchart LR
 
 ## 数据流和提交点
 
-统一扩展宿主提供逻辑上的命令与数据总线。底座通过宿主协议向 Agent 适配扩展交付规划请求，接收计划和回复片段。向执行适配扩展交付可领取步骤和控制，接收进度、回执与结果。状态由各业务所有者提交，再发布订阅可见的增量。大文件和产物在总线上使用受权版本引用。
+`host` 提供逻辑上的命令与数据总线。浏览器通过公开 HTTP API 和 SSE 通信。受管扩展通过 `extension-sdk` 调用宿主端口，传输按 `protocol` 编解码。宿主在授权后发出工作领取，接收计划、回复片段、进度和回执。状态由各业务所有者提交，再发布订阅可见的增量。大文件和产物使用受权版本引用。
 
 ```mermaid
 flowchart TD
-    IN["消息、控制命令、来源事件或外部回执"] --> CHECK{"身份、结构和操作身份可校验？"}
-    CHECK -->|失败| REJECT["拒绝或保存待核对回执"]
-    CHECK -->|通过| TX["事务：原文或事实 · 业务状态 · 待工作项 · 变更序号"]
+    UI["personal-ui"] --> CLIENT["client-sdk"]
+    CLIENT -->|公开 HTTP API| IN["host · 命令与事实入口"]
+    PLATFORM["外部渠道"] --> GATEWAY["channel-gateway · gateway-sdk"]
+    GATEWAY -->|extension-sdk 与内部协议| IN
+    IN --> CHECK{"身份、结构和操作身份可校验？"}
+    CHECK -->|失败或权威提交不可用| REJECT["按已确认状态返回 · 保留未受理输入身份或待核对回执"]
+    CHECK -->|通过| TX["host · 权威事务和 JSONL 提交"]
     TX --> ACK["受理确认与可回放的视图变更"]
-    TX --> READY["调度到期工作"]
-    READY --> GRANT{"版本、领取、能力、授权和预算满足？"}
+    ACK -->|SSE 与快照| CLIENT
+    CLIENT -->|增量与恢复快照| UI
+    TX --> READY["host · 调度到期工作"]
+    READY --> EXEC["execution-sdk · 执行计划与领取端口"]
+    EXEC --> GRANT{"版本、领取、能力、授权和预算满足？"}
     GRANT -->|等待或拒绝| TX
+    GRANT -->|对话与计划工作| AGENT["agent-adapter · agent-sdk"]
+    AGENT <-->|注入的模型端口| MODEL["模型服务"]
+    AGENT -->|回合片段、计划或工具意图经 extension-sdk| IN
     GRANT -->|外部写入| FREEZE["事务：固定操作参数和派发授权"]
-    GRANT -->|查询或计算| IO["模型、工具、设备调用"]
-    FREEZE --> IO
+    GRANT -->|已授权的查询或计算| TOOL["工具或渠道适配器"]
+    FREEZE -->|一次性许可| TOOL
+    TOOL --> IO["本地工具、MCP 服务或外部渠道"]
     IO -->|有效回执或已核验结果| IN
     IO -->|确认未派发或可安全重试的读取故障| RETRY["按预算记录等待及唤醒条件"]
     IO -->|外部效果未知| REVIEW["保存待核对 · 按原身份查询"]

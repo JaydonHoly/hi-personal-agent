@@ -10,19 +10,13 @@
 
 ## SDK 与交付形态
 
-`packages/protocol` 定义宿主封套和生命周期。`packages/extension-sdk` 提供扩展注册及受控宿主端口。适配扩展依赖宿主合同，并调用[独立能力 SDK](sdk.md)。业务 SDK 按 Agent、持久执行、客户端交互和渠道网关四个复用用途组织。外部系统可单独安装并提供自己的端口。MCP 接入由连接器扩展使用官方客户端完成。
+`packages/protocol` 提供共用的 Manifest、宿主消息封套、端口类型和编解码。`packages/extension-sdk` 依赖该协议包，提供扩展注册及受控宿主端口。适配扩展通过这些端口接入宿主，并调用[独立能力 SDK](sdk.md)。业务 SDK 按 Agent、持久执行、客户端交互和渠道网关四个复用用途组织。外部系统可单独安装并提供自己的端口。MCP 接入由连接器扩展使用官方客户端完成。
 
 已公开的工具通过 MCP 接入，领域知识和流程通过 Skill 加载。需要独立交付时，插件按需组合 MCP、Skill、上下文或其他贡献。工业软件优先复用已有 IAP MCP 服务。应用侧持有任务状态和原操作身份，服务侧持有原生作业及其回执。见 [IAP 接入与 SDK 的失效合同](sdk.md)。
 
 ## 包结构和部署位置
 
-| 路径 | 责任 |
-| --- | --- |
-| `apps/host/src/{runtime,storage,transport}` | 控制入口、扩展目录、事务执行、状态变更流、资源调度和内部传输。 |
-| `apps/workbench/src/{shell,state}` | 浏览器外壳、设备焦点、草稿、变更流连接、扩展界面挂载和卸载。 |
-| `packages/protocol`、`packages/extension-sdk` | 一份权威消息 Schema 和通用扩展客户端、服务端合同。 |
-| `packages/agent-sdk`、`packages/execution-sdk`、`packages/client-sdk`、`packages/gateway-sdk` | 可独立发布的应用能力库。对外只暴露通用的类型、验证和能力调用。 |
-| `extensions/<publisher>.<name>/` | Manifest 及所需适配入口。声明式插件按需引用既有 MCP 连接、Skill 或上下文授权。 |
+统一的目标目录和依赖图见[技术架构](../architecture.md)。可信事务扩展随 `packages/host` 构建。`packages/builtin` 装配默认 Skill 与扩展产物。`packages/channel-gateway` 是可单独构建的产品适配扩展。其他独立扩展随各自的 Manifest 和产物安装。`packages/personal-ui` 通过 `client-sdk` 使用公开 HTTP API 和 SSE。
 
 | 运行位置 | 可运行的内容与限制 |
 | --- | --- |
