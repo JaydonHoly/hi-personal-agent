@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { copyFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createHost, packageDigest } from '../../apps/host/dist/apps/host/src/index.js';
 import { PrivateConfig } from '../../apps/host/dist/apps/host/src/runtime/private-config.js';
@@ -22,7 +22,7 @@ export async function eventually(read, condition, description, milliseconds = 10
 export const lease = claim => ({ attemptId: claim.attemptId, leaseToken: claim.leaseToken, commandId: randomUUID() });
 export const route = (connectorId, threadRef) => ({ connectorId, conversationRef: 'workspace-chat', threadRef, replyToRef: `incoming-${threadRef}` });
 
-export async function fixture(t, { extensions = true, limits = {}, extraWorkspaces = [] } = {}) {
+export async function fixture(t, { extensions = true, limits = {}, extraWorkspaces = [], channelFixture } = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'pa-test-'));
   const pending = new Map();
   const queues = new Map();
@@ -35,6 +35,12 @@ export async function fixture(t, { extensions = true, limits = {}, extraWorkspac
     }
     let data = '';
     for await (const part of req) data += part;
+    const platform = req.url.match(/^\/platform\/([^/]+)\/([^/]+)$/);
+    if (platform && channelFixture) {
+      try { await channelFixture.platform(platform[1], platform[2], JSON.parse(data), res); }
+      catch (error) { res.writeHead(500).end(JSON.stringify({ error: error.message })); }
+      return;
+    }
     const { id, ...result } = JSON.parse(data);
     pending.get(id)?.(result);
     res.end('{}');
@@ -54,9 +60,17 @@ export async function fixture(t, { extensions = true, limits = {}, extraWorkspac
   const connectorA = randomUUID();
   const connectorB = randomUUID();
   const receiptToken = 'fixture-source-shared-auth-key';
-  const channelConfig = (extensionId, signingKey) => ({ extensionId, participants: { owner: ownerId }, receiptToken: signingKey });
-  config.channels[connectorA] = channelConfig('fixture.channel-a', receiptToken);
-  config.channels[connectorB] = channelConfig('fixture.channel-b', `${receiptToken}-other`);
+  const channelsByExtension = new Map();
+  for (const [label, connectorId, signingKey] of [['a', connectorA, receiptToken], ['b', connectorB, `${receiptToken}-other`]]) {
+    const extensionId = `fixture.channel-${label}`;
+    const workspace = channelFixture?.workspaces[label] ?? workspaceId;
+    const scope = workspace === workspaceId ? config : config.workspaces[workspace];
+    const participants = ['owner', ...(channelFixture?.participants[label] ?? [])];
+    scope.channels ??= {};
+    scope.channels[connectorId] = { extensionId, receiptToken: signingKey,
+      participants: Object.fromEntries(participants.map(participant => [participant, ownerId])) };
+    channelsByExtension.set(extensionId, { connectorId, workspace, label, credentialRef: `gateway-fixture-${label}` });
+  }
   let host;
   let epoch;
   t.after(async () => {
@@ -81,11 +95,22 @@ export async function fixture(t, { extensions = true, limits = {}, extraWorkspac
   if (extensions) for (const [id, capabilities, permissions] of declared) {
     const staged = join(directory, id);
     await mkdir(staged);
-    await copyFile(script, join(staged, 'entry.mjs'));
-    await writeFile(join(staged, 'fixture-config.json'), JSON.stringify({ url: driverUrl, name: id, capabilities }));
+    const channel = channelFixture && channelsByExtension.get(id);
+    await copyFile(channel ? channelFixture.entry : script, join(staged, 'entry.mjs'));
+    if (channel) {
+      for (const [name, source] of Object.entries(channelFixture.files)) {
+        const destination = join(staged, name);
+        await mkdir(dirname(destination), { recursive: true });
+        await copyFile(source, destination);
+      }
+    }
+    await writeFile(join(staged, 'fixture-config.json'), JSON.stringify({ url: driverUrl, name: id, capabilities, ...(channel && {
+      ...channelFixture.configuration(id), connectorId: channel.connectorId, credentialRef: channel.credentialRef,
+    }) }));
     await writeFile(join(staged, 'manifest.json'), JSON.stringify({
       manifestVersion: 1, id, version: '1.0.0', runtime: 'process', protocol: [1], sdkRange: '^1.0.0',
-      provides: capabilities, requires: [], permissions, limits: { maxConcurrent: 4, maxQueueItems: 16, memoryMiB: 192 },
+      provides: capabilities, requires: [], permissions: channel ? [...permissions, 'credential.use'] : permissions,
+      limits: { maxConcurrent: 4, maxQueueItems: 16, memoryMiB: 192 },
       entrypoints: { backend: 'entry.mjs' },
     }));
     const digest = await packageDigest(staged);
@@ -110,18 +135,34 @@ export async function fixture(t, { extensions = true, limits = {}, extraWorkspac
   }
   const runtime = (path, options) => request('runtime', path, options);
   const api = (path, options) => request('api', path, options);
-  const installs = async () => (await runtime('/extensions')).data?.items ?? [];
-  const ready = (id, state, extra = () => true) => eventually(installs,
+  const workspaceOf = id => channelsByExtension.get(id)?.workspace ?? workspaceId;
+  const installs = async id => (await runtime('/extensions', { workspace: workspaceOf(id) })).data?.items ?? [];
+  const ready = (id, state, extra = () => true) => eventually(() => installs(id),
     rows => rows.some(row => row.id === id && row.state === state && extra(row)),
     `Extension ${id} reached ${state}`).then(rows => rows.find(row => row.id === id));
   const extensionCommand = async (id, action, version, digest) => {
-    const response = await runtime(`/extensions/${id}/commands`, { method: 'POST', payload: {
+    const response = await runtime(`/extensions/${id}/commands`, { workspace: workspaceOf(id), method: 'POST', payload: {
       commandId: randomUUID(), expectedVersion: version, action, packageDigest: digest,
     } });
     assert.equal(response.status, 200, JSON.stringify(response.data));
     return response.data;
   };
   const activate = async id => {
+    const channel = channelFixture && channelsByExtension.get(id);
+    if (channel) {
+      const { workspace, connectorId, label, credentialRef } = channel;
+      const credential = await runtime(`/config/credentials/${credentialRef}`, {
+        workspace, method: 'PUT', payload: { connectorId, extensionId: id, apiKey: channelFixture.credentials[label] },
+      });
+      assert.equal(credential.status, 200, JSON.stringify(credential.data));
+      const snapshot = await api('/workbench', { workspace });
+      const registered = await api('/commands', { workspace, method: 'POST',
+        headers: { 'x-workspace-epoch': snapshot.data.streamEpoch },
+        payload: { commandId: randomUUID(), type: 'connector.put', args: { kind: 'gateway', settings: {}, credentialRef } },
+      });
+      assert.equal(registered.status, 200, JSON.stringify(registered.data));
+      assert.equal(registered.data.targetId, connectorId);
+    }
     const install = await extensionCommand(id, 'INSTALL', '0', packages[id]);
     await extensionCommand(id, 'ENABLE', install.version);
     return ready(id, 'ACTIVE');
@@ -139,7 +180,7 @@ export async function fixture(t, { extensions = true, limits = {}, extraWorkspac
     await whileStopped?.();
     await start(options);
   }
-  function action(id, port, method, input, detached = false) {
+  function action(id, port, method, input, detached = false, timeout = 8000) {
     const path = '/' + id;
     if (!queues.has(path)) queues.set(path, []);
     const item = { id: randomUUID(), port, method, input };
@@ -149,7 +190,7 @@ export async function fixture(t, { extensions = true, limits = {}, extraWorkspac
       const timer = setTimeout(() => {
         pending.delete(item.id);
         reject(new Error(`Fixture action ${id}.${port}.${method} timed out`));
-      }, 8000);
+      }, timeout);
       pending.set(item.id, result => {
         clearTimeout(timer);
         pending.delete(item.id);

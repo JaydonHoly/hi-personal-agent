@@ -3,6 +3,8 @@
   "references": [
     { "path": "./packages/protocol" },
     { "path": "./packages/extension-sdk" },
+    { "path": "./packages/gateway-sdk" },
+    { "path": "./extensions/personal-agent.channel-gateway" },
     { "path": "./apps/host" }
   ]
 }

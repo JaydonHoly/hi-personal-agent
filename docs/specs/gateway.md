@@ -104,7 +104,7 @@ interface Gateway {
 declare function createGateway(ports: GatewayPorts): Gateway;
 ```
 
-`admit` 在 Personal Agent 中绑定[现有输入受理用例](API.md)，以已验证的连接和参与者映射权限。`committed` 和 `duplicate` 都引用已持久受理的输入。`unavailable` 表示已知未受理或依赖暂不可用。已请求受理但无法确认时返回 `unknown`，调用方沿原消息身份恢复。
+`admit` 在 Personal Agent 中绑定[现有输入受理用例](API.md)，以已验证的连接和参与者映射权限。任务归属使用[工作空间分配规则](storage.md)。`committed` 和 `duplicate` 都引用已持久受理的输入。渠道输入含不可访问的任务或资料引用时，底座在绑定空间保存原输入，标记 `NEEDS_TARGET`，等待具备权限的用户确认归属。`unavailable` 表示已知未受理或依赖暂不可用。已请求受理但无法确认时返回 `unknown`，调用方沿原消息身份恢复。
 
 `authorizeDispatch` 绑定[既有派发接口](API.md)。只有首次 `permitted: true` 的响应映射为 `DeliveryPermit`。`publish` 每次先申请授权，只有取得许可才调用一次 `send`。授权响应不明时返回 `authorization-unknown`。重复请求只取得已登记的状态，两种情况都由底座核对原操作。阻断于渠道外部调用前或收到确切未发送证据时，`send` 返回 `not-sent`。发送已经可能发生时，超时或失联返回 `unknown`。`accepted` 需要实际的平台证据。
 

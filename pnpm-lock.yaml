@@ -40,11 +40,30 @@ importers:
         specifier: 7.7.1
         version: 7.7.1
 
+  extensions/personal-agent.channel-gateway:
+    dependencies:
+      '@personal-agent/extension-sdk':
+        specifier: workspace:^
+        version: link:../../packages/extension-sdk
+      '@personal-agent/gateway-sdk':
+        specifier: workspace:^
+        version: link:../../packages/gateway-sdk
+    devDependencies:
+      typescript:
+        specifier: 5.9.3
+        version: 5.9.3
+
   packages/extension-sdk:
     dependencies:
       '@personal-agent/protocol':
         specifier: workspace:^
         version: link:../protocol
+
+  packages/gateway-sdk:
+    devDependencies:
+      typescript:
+        specifier: 5.9.3
+        version: 5.9.3
 
   packages/protocol:
     dependencies:

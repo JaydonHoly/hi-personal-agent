@@ -1,0 +1,13 @@
+{
+  "manifestVersion": 1,
+  "id": "personal-agent.controlled-channel",
+  "version": "1.0.0",
+  "runtime": "process",
+  "protocol": [1],
+  "sdkRange": "^1.0.0",
+  "provides": [{ "capability": "gateway.delivery", "major": 1, "schema": "gateway.delivery@1" }],
+  "requires": [],
+  "permissions": ["gateway.intake", "gateway.dispatch", "operation.report"],
+  "limits": { "maxConcurrent": 2, "maxQueueItems": 8 },
+  "entrypoints": { "backend": "index.mjs" }
+}
