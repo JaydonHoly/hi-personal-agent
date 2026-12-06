@@ -99,9 +99,13 @@ function gatewayActions(context, webhookSecret) {
         async read(cursor, signal) {
           const page = await platform('read', { streamKey, cursor }, signal);
           const verified = [];
-          for (const item of page) {
+          for (const [index, item] of page.entries()) {
             const input = normalizeWebhook(item, webhookSecret);
-            if (!input) break;
+            if (!input) {
+              const incomplete = new Set(page.slice(index).map(entry => entry.cursor));
+              const boundary = verified.findIndex(entry => incomplete.has(entry.cursor));
+              return boundary < 0 ? verified : verified.slice(0, boundary);
+            }
             verified.push({ cursor: item.cursor, input });
           }
           return verified;

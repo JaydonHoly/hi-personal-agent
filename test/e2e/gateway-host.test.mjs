@@ -88,14 +88,17 @@ test('live host saves a shared page cursor only after the whole group is durable
   await f.activate('fixture.channel-a');
   const streamKey = 'shared-page-cursor';
   const cursor = 'end-of-page';
-  f.pages.set(streamKey, [
-    { cursor, ...f.signed({ id: 'page-first', thread: 'thread', text: 'First on the page' }) },
-    { cursor, ...f.signed({ id: 'page-second', thread: 'thread', text: 'Second on the page' }) },
-  ]);
+  const first = { cursor, ...f.signed({ id: 'page-first', thread: 'thread', text: 'First on the page' }) };
+  const second = { id: 'page-second', thread: 'thread', text: 'Second on the page' };
+  const checkpoint = () => f.port('channel-a', 'gateway', 'checkpoint', { connectorId: f.connectorA, streamKey });
+  f.pages.set(streamKey, [first, { cursor, ...f.signed(second, 'b') }]);
+  assert.deepEqual(await f.action('a', 'poll', { streamKey }), []);
+  assert.equal(await checkpoint(), null);
+
+  f.pages.set(streamKey, [first, { cursor, ...f.signed(second) }]);
   const partial = await f.action('a', 'poll', { streamKey, unavailableInput: 'page-second' });
   assert.equal(partial[0].kind, 'committed');
   assert.equal(partial[1].kind, 'unavailable');
-  const checkpoint = () => f.port('channel-a', 'gateway', 'checkpoint', { connectorId: f.connectorA, streamKey });
   assert.equal(await checkpoint(), null);
   const replay = await f.action('a', 'poll', { streamKey });
   assert.deepEqual(replay[0], { ...partial[0], kind: 'duplicate' });
