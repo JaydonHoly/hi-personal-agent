@@ -1,0 +1,6 @@
+node_modules/
+dist/
+*.tsbuildinfo
+.debug/
+.data/
+/packages/protocol/src/generated.ts

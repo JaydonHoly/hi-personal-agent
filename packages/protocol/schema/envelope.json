@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://personal-agent.local/schema/envelope/v1",
+  "title": "Envelope",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["protocolMajor", "kind", "capability", "contractMajor", "schema", "messageId", "workspaceId", "sender", "payload"],
+  "properties": {
+    "protocolMajor": { "const": 1 },
+    "kind": { "enum": ["query", "reply", "command", "ack", "event", "stream", "control"] },
+    "capability": { "type": "string", "minLength": 1, "maxLength": 128 },
+    "contractMajor": { "type": "integer", "minimum": 1 },
+    "schema": { "type": "string", "minLength": 1, "maxLength": 128 },
+    "messageId": { "$ref": "#/definitions/ProtocolId" },
+    "correlationId": { "$ref": "#/definitions/ProtocolId" },
+    "causationId": { "$ref": "#/definitions/ProtocolId" },
+    "workspaceId": { "$ref": "#/definitions/ProtocolId" },
+    "sender": { "type": "string", "minLength": 1, "maxLength": 128 },
+    "target": { "type": "string", "minLength": 1, "maxLength": 128 },
+    "deadlineAt": { "type": "integer", "minimum": 0 },
+    "traceId": { "type": "string", "minLength": 1, "maxLength": 128 },
+    "bindingGeneration": { "$ref": "#/definitions/ProtocolCounter" },
+    "attemptId": { "$ref": "#/definitions/ProtocolId" },
+    "operationId": { "$ref": "#/definitions/ProtocolId" },
+    "payload": {}
+  },
+  "definitions": {
+    "ProtocolId": { "type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$" },
+    "ProtocolCounter": { "type": "string", "pattern": "^(0|[1-9][0-9]{0,18})$" }
+  }
+}

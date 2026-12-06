@@ -1,0 +1,6 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": { "rootDir": "../..", "outDir": "dist" },
+  "include": ["src/**/*.ts", "../../extensions/**/*.ts"],
+  "references": [{ "path": "../../packages/protocol" }, { "path": "../../packages/extension-sdk" }]
+}

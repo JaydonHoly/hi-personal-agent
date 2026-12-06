@@ -1,0 +1,13 @@
+{
+  "workspaceId": "7ca88cb3-df4f-40ab-9f55-9383a1539865",
+  "ownerId": "d304431a-1f41-4548-ad55-ef32116bfc56",
+  "origin": "http://127.0.0.1:8787",
+  "adminToken": "replace-admin-with-random-token",
+  "sessionToken": "replace-session-with-random-token",
+  "csrfToken": "replace-csrf-with-random-token",
+  "workspaces": {},
+  "packages": {},
+  "providers": {},
+  "channels": {},
+  "credentials": {}
+}

@@ -1,0 +1,21 @@
+{
+  "name": "hi-personal-agent",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22.16.0 <25" },
+  "packageManager": "pnpm@10.28.2",
+  "scripts": {
+    "generate": "node scripts/generate-protocol.mjs",
+    "build": "node scripts/generate-protocol.mjs && tsc -b",
+    "typecheck": "node scripts/generate-protocol.mjs && tsc -b --pretty false",
+    "check": "node scripts/generate-protocol.mjs && tsc -b && node --test test/integration/*.test.mjs test/e2e/*.test.mjs",
+    "test": "node --test test/integration/*.test.mjs test/e2e/*.test.mjs",
+    "start": "node apps/host/dist/apps/host/src/index.js"
+  },
+  "devDependencies": {
+    "@personal-agent/protocol": "workspace:*",
+    "@types/node": "22.18.12",
+    "json-schema-to-typescript": "15.0.4",
+    "typescript": "5.9.3"
+  }
+}
